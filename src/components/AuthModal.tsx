@@ -7,13 +7,13 @@ import {
   firebaseConfig,
   type AppUserProfile,
 } from '../firebase';
-import type { CatalogItem } from '../data/catalog';
+import type { ArchiveMovie } from '../data/catalog';
 
 interface AuthModalProps {
   isOpen: boolean;
   initialMode: 'signin' | 'signup';
   initialEmail?: string;
-  pendingTitle?: CatalogItem | null;
+  pendingTitle?: ArchiveMovie | null;
   onClose: () => void;
   onSuccess: (user: AppUserProfile) => void;
 }
@@ -113,7 +113,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           type="button"
           onClick={onClose}
           aria-label="Close authentication modal"
-          className="absolute top-4 right-4 w-9 h-9 rounded-full bg-neutral-900/80 hover:bg-neutral-800 flex items-center justify-center text-neutral-400 hover:text-white transition-colors"
+          className="absolute top-4 right-4 w-9 h-9 rounded-full bg-neutral-900/80 hover:bg-neutral-800 flex items-center justify-center text-neutral-400 hover:text-white transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
@@ -134,7 +134,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 Sign in to stream &ldquo;{pendingTitle.title}&rdquo;
               </p>
               <p className="text-xs text-neutral-400 font-mono-code">
-                IMDB {pendingTitle.imdbId} · TMDB {pendingTitle.tmdbId}
+                {pendingTitle.year} · {pendingTitle.runtimeDisplay} · Archive.org Direct
               </p>
             </div>
           </div>
@@ -145,8 +145,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </h2>
         <p className="text-sm text-neutral-400 mb-6">
           {mode === 'signin'
-            ? 'Enter your Firebase Email & Password credentials to unlock the full catalog and multi-server player.'
-            : 'Register with Email & Password via Firebase Authentication for instant streaming access.'}
+            ? 'Enter your Firebase Email & Password credentials to unlock the full feature-length cinema catalog.'
+            : 'Register with Email & Password via Firebase Authentication for multi-profile streaming.'}
         </p>
 
         {errorMsg && (
@@ -160,7 +160,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {mode === 'signup' && (
             <div>
               <label className="block text-xs font-medium text-neutral-300 mb-1.5">
-                Profile Name
+                Primary Profile Name
               </label>
               <div className="relative">
                 <UserIcon className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -200,7 +200,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="button"
                 onClick={fillQuickTestAccount}
-                className="text-xs text-neutral-400 hover:text-white underline transition-colors whitespace-nowrap shrink-0"
+                className="text-xs text-neutral-400 hover:text-white underline transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 Auto-fill demo credentials
               </button>
@@ -229,7 +229,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 ? 'Authenticating...'
                 : mode === 'signin'
                   ? 'Sign In with Email'
-                  : 'Create Account & Start Watching'}
+                  : 'Create Account & Choose Profile'}
             </span>
             <ArrowRight className="w-4 h-4" />
           </button>
@@ -265,24 +265,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           >
             {mode === 'signin' ? 'Sign up now' : 'Sign in instead'}
           </button>
-        </div>
-
-        <div className="mt-4 p-3 rounded bg-neutral-900/90 border border-neutral-800 text-[11px] text-neutral-400 leading-relaxed">
-          <p className="font-medium text-neutral-300 mb-0.5">
-            Firebase Project: <span className="font-mono-code">{firebaseConfig.projectId}</span>
-          </p>
-          <p>
-            To enable cloud Email/Password persistence in your Firebase project, open the{' '}
-            <a
-              href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-neutral-200 underline hover:text-white"
-            >
-              Firebase Console Authentication Providers
-            </a>{' '}
-            and toggle on <strong>Email/Password</strong>.
-          </p>
         </div>
       </div>
     </div>
