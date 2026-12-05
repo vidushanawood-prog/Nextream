@@ -33,7 +33,7 @@ export function playNetStreamChord() {
     osc1.stop(now + 0.24);
 
     // Second resonant chord ("DUM")
-    const chordFreqs = [110.0, 146.83, 220.0, 277.18, 329.63]; // A major / Dmaj9 warm cinema swell
+    const chordFreqs = [110.0, 146.83, 220.0, 277.18, 329.63];
     chordFreqs.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -133,11 +133,11 @@ export const IntroSplash: React.FC<IntroSplashProps> = ({ onComplete }) => {
           NETSTREAM
         </h1>
         <p className="mt-2 text-xs tracking-[0.26em] uppercase text-neutral-400">
-          INTERNET ARCHIVE FEATURE CINEMA
+          TMDB V3 CINEMA &amp; SERIES STREAMING
         </p>
       </div>
 
-      {/* Bottom Interactive Controls (Sound Chime & Skip Intro) */}
+      {/* Bottom Interactive Controls */}
       <div className="absolute bottom-8 inset-x-0 px-8 flex items-center justify-between max-w-4xl mx-auto z-20">
         <button
           type="button"

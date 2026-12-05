@@ -16,11 +16,9 @@ import {
   ChevronLeft,
   ChevronDown,
   Lock,
-  Clock,
   Users,
-  Sparkles,
-  Film,
   RotateCcw,
+  Youtube,
 } from 'lucide-react';
 import {
   auth,
@@ -38,14 +36,16 @@ import {
   type AppUserProfile,
 } from './firebase';
 import {
-  FALLBACK_ARCHIVE_MOVIES,
+  FALLBACK_TMDB_ITEMS,
   HERO_BACKDROP_IMAGE,
-  fetchInternetArchiveFeatureMovies,
-  type ArchiveMovie,
+  fetchAllTmdbCatalogRows,
+  searchTmdbMulti,
+  type TmdbMediaItem,
+  type TmdbCatalogSections,
 } from './data/catalog';
 import { ResilientPoster } from './components/ResilientPoster';
 import { AuthModal } from './components/AuthModal';
-import { StreamPlayerModal } from './components/StreamPlayerModal';
+import { StreamPlayerModal, type PlayerServerTab } from './components/StreamPlayerModal';
 import { MoreInfoModal } from './components/MoreInfoModal';
 import { IntroSplash, playNetStreamChord } from './components/IntroSplash';
 import {
@@ -54,34 +54,34 @@ import {
   type ViewerProfile,
 } from './components/ProfileGate';
 
-type NavTab = 'home' | 'movies' | 'classics' | 'top10' | 'mylist';
+type NavTab = 'home' | 'movies' | 'tv' | 'top10' | 'mylist';
 
 interface ContinueWatchingEntry {
-  movieId: string;
+  itemId: string;
   watchedAt: number;
   progressPercent: number;
 }
 
 const FAQ_ITEMS = [
   {
-    question: 'What is NetStream?',
+    question: 'How does NetStream fetch movies and TV series?',
     answer:
-      'NetStream is a standalone dark-mode feature cinema streaming application powered by Firebase Authentication and the Internet Archive (archive.org) public feature film library.',
+      'NetStream connects to the official TMDB API v3 (https://api.themoviedb.org/3) using Authorization: Bearer authentication to load real-time trending titles (/trending/all/day), popular movies (/movie/popular), top rated films (/movie/top_rated), popular TV series (/tv/popular), genre discovery rows, and live multi-search (/search/multi).',
   },
   {
-    question: 'Are all movies full-length (> 1 hour) and directly playable?',
+    question: 'What streaming options are inside the Player Modal?',
     answer:
-      'Yes. NetStream queries the Internet Archive Advanced Search API across feature_films, sci-fi_horror, classic_tv, and moviesandfilms, filtering for feature-length films over 60 minutes (1 hour+) and streaming them directly via https://archive.org/embed/{identifier}?autoplay=1.',
+      'Every movie and TV show includes an Official YouTube Trailer tab (from TMDB append_to_response=videos) alongside clean embed switcher options for Server 1 (VidSrc via TMDB ID) and Server 2 (2Embed via IMDB ID from external_ids), with dynamic season and episode selectors for TV series.',
   },
   {
     question: 'How does the "Who’s Watching?" multi-profile system work?',
     answer:
-      'After signing in with Firebase Email & Password, you can create and customize up to 4 viewer profiles—including a Kids-friendly toggle that filters out horror and adult noir thrillers. Each profile maintains its own Continue Watching row, My List watchlist, and liked titles.',
+      'After signing in with Firebase Email & Password, you can create and switch between up to 4 viewer profiles (including a Kids-friendly toggle). Each profile maintains its own Continue Watching row, My List watchlist, and liked titles.',
   },
   {
-    question: 'Can I watch in full screen with keyboard or TV remote navigation?',
+    question: 'How do I configure my own TMDB Read Access Token?',
     answer:
-      'Yes. The theater player embeds the official Internet Archive player with full-screen permissions and supports Left/Right arrow keys to browse Watch Next recommendations, Enter to launch, and Escape to exit.',
+      'Set VITE_TMDB_ACCESS_TOKEN in your environment variables. NetStream automatically passes Authorization: Bearer ${import.meta.env.VITE_TMDB_ACCESS_TOKEN} on all TMDB v3 requests and includes a built-in TMDB v3 fallback catalog so the interface compiles and works immediately out of the box.',
   },
 ];
 
@@ -91,11 +91,10 @@ export default function App() {
 
   // 2. Firebase Auth State
   const [user, setUser] = useState<AppUserProfile | null>(() => getSavedLocalSession());
-  const [authReady, setAuthReady] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signin');
   const [landingEmailInput, setLandingEmailInput] = useState<string>('');
-  const [pendingPlayMovie, setPendingPlayMovie] = useState<ArchiveMovie | null>(null);
+  const [pendingPlayItem, setPendingPlayItem] = useState<TmdbMediaItem | null>(null);
 
   // 3. Multi-Profile ("Who's Watching?") State
   const [profiles, setProfiles] = useState<ViewerProfile[]>(() =>
@@ -105,36 +104,53 @@ export default function App() {
   const [showProfileGate, setShowProfileGate] = useState<boolean>(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState<boolean>(false);
 
-  // 4. Internet Archive Catalog & Navigation State
-  const [movies, setMovies] = useState<ArchiveMovie[]>(FALLBACK_ARCHIVE_MOVIES);
-  const [liveArchiveCount, setLiveArchiveCount] = useState<number>(0);
+  // 4. TMDB API v3 Catalog Sections & Multi-Search State
+  const [sections, setSections] = useState<TmdbCatalogSections>(() => ({
+    trendingAllDay: FALLBACK_TMDB_ITEMS.slice(0, 10),
+    popularMovies: FALLBACK_TMDB_ITEMS.filter((i) => i.mediaType === 'movie'),
+    topRatedMovies: FALLBACK_TMDB_ITEMS.filter((i) => i.mediaType === 'movie')
+      .slice()
+      .sort((a, b) => b.voteAverage - a.voteAverage),
+    popularTv: FALLBACK_TMDB_ITEMS.filter((i) => i.mediaType === 'tv'),
+    actionSciFiMovies: FALLBACK_TMDB_ITEMS.filter(
+      (i) => i.genreIds.includes(28) || i.genreIds.includes(878)
+    ),
+    horrorMysteryMovies: FALLBACK_TMDB_ITEMS.filter(
+      (i) => i.genreIds.includes(27) || i.genreIds.includes(9648)
+    ),
+    allItems: FALLBACK_TMDB_ITEMS,
+    isLiveTmdbConnected: false,
+  }));
+
   const [activeNav, setActiveNav] = useState<NavTab>('home');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchResults, setSearchResults] = useState<TmdbMediaItem[]>([]);
+  const [isSearching, setIsSearching] = useState<boolean>(false);
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
 
-  // 5. Per-Profile Watchlist, Liked Movies & Continue Watching History
+  // 5. Per-Profile Watchlist, Liked Titles & Continue Watching
   const [watchlistByProfile, setWatchlistByProfile] = useState<Record<string, string[]>>({});
   const [likesByProfile, setLikesByProfile] = useState<Record<string, string[]>>({});
   const [continueByProfile, setContinueByProfile] = useState<
     Record<string, ContinueWatchingEntry[]>
   >({});
 
-  // 6. Active Theater Player & More Info Modal State
-  const [activePlayerMovie, setActivePlayerMovie] = useState<ArchiveMovie | null>(null);
-  const [moreInfoMovie, setMoreInfoMovie] = useState<ArchiveMovie | null>(null);
+  // 6. Active Player Modal & More Info Modal State
+  const [activePlayerItem, setActivePlayerItem] = useState<TmdbMediaItem | null>(null);
+  const [activePlayerTab, setActivePlayerTab] = useState<PlayerServerTab>('vidsrc');
+  const [activePlayerSeason, setActivePlayerSeason] = useState<number>(1);
+  const [activePlayerEpisode, setActivePlayerEpisode] = useState<number>(1);
+  const [moreInfoItem, setMoreInfoItem] = useState<TmdbMediaItem | null>(null);
 
-  // Listen to Firebase Auth state
+  // Subscribe to Firebase Auth state
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (fbUser) {
-        const mapped = mapFirebaseUser(fbUser);
-        setUser(mapped);
+        setUser(mapFirebaseUser(fbUser));
       } else {
-        const localFallback = getSavedLocalSession();
-        setUser(localFallback);
+        setUser(getSavedLocalSession());
       }
-      setAuthReady(true);
     });
     return unsubscribe;
   }, []);
@@ -147,7 +163,7 @@ export default function App() {
       return;
     }
 
-    const storagePrefix = `netstream_user_${user.uid}`;
+    const storagePrefix = `netstream_tmdb_user_${user.uid}`;
     try {
       const rawProfiles = localStorage.getItem(`${storagePrefix}_profiles`);
       const loadedProfiles: ViewerProfile[] = rawProfiles
@@ -170,9 +186,9 @@ export default function App() {
           ? JSON.parse(rawWatchlist)
           : {
               [loadedProfiles[0]?.id || 'profile-main']: [
-                'archive-his-girl-friday-1940',
-                'archive-charade-1963',
-                'archive-metropolis-1927',
+                'movie-693134',
+                'tv-126308',
+                'movie-157336',
               ],
             }
       );
@@ -187,14 +203,14 @@ export default function App() {
           : {
               [loadedProfiles[0]?.id || 'profile-main']: [
                 {
-                  movieId: 'archive-charade-1963',
+                  itemId: 'movie-693134',
                   watchedAt: Date.now() - 3600000,
-                  progressPercent: 42,
+                  progressPercent: 45,
                 },
                 {
-                  movieId: 'archive-night-of-the-living-dead-1968',
+                  itemId: 'tv-126308',
                   watchedAt: Date.now() - 7200000,
-                  progressPercent: 68,
+                  progressPercent: 62,
                 },
               ],
             }
@@ -206,27 +222,52 @@ export default function App() {
     }
   }, [user?.uid]);
 
-  // Fetch feature-length (> 60m) movies from Internet Archive Advanced Search API
+  // Fetch all 6 TMDB API v3 catalog endpoints on mount
   useEffect(() => {
     let mounted = true;
-    fetchInternetArchiveFeatureMovies().then(({ movies: fetched, liveFetchedCount }) => {
+    fetchAllTmdbCatalogRows().then((fetchedSections) => {
       if (!mounted) return;
-      setMovies(fetched);
-      setLiveArchiveCount(liveFetchedCount);
+      setSections(fetchedSections);
     });
     return () => {
       mounted = false;
     };
   }, []);
 
-  // Helpers to persist per-user profile state
+  // Debounced Live Multi-Search (`/search/multi?query={query}`)
+  useEffect(() => {
+    if (!searchQuery.trim()) {
+      setSearchResults([]);
+      setIsSearching(false);
+      return;
+    }
+
+    let mounted = true;
+    setIsSearching(true);
+    const timer = setTimeout(() => {
+      searchTmdbMulti(searchQuery, sections.allItems).then((results) => {
+        if (!mounted) return;
+        setSearchResults(results);
+        setIsSearching(false);
+      });
+    }, 220);
+
+    return () => {
+      mounted = false;
+      clearTimeout(timer);
+    };
+  }, [searchQuery, sections.allItems]);
+
   const saveProfiles = (updated: ViewerProfile[]) => {
     setProfiles(updated);
     if (!user) return;
     try {
-      localStorage.setItem(`netstream_user_${user.uid}_profiles`, JSON.stringify(updated));
+      localStorage.setItem(
+        `netstream_tmdb_user_${user.uid}_profiles`,
+        JSON.stringify(updated)
+      );
     } catch {
-      // ignore storage errors
+      // ignore
     }
     if (activeProfile && !updated.some((p) => p.id === activeProfile.id)) {
       setActiveProfile(updated[0] || null);
@@ -238,14 +279,17 @@ export default function App() {
     setShowProfileGate(false);
     if (user) {
       try {
-        sessionStorage.setItem(`netstream_user_${user.uid}_active_profile_id`, profile.id);
+        sessionStorage.setItem(
+          `netstream_tmdb_user_${user.uid}_active_profile_id`,
+          profile.id
+        );
       } catch {
         // ignore
       }
     }
-    if (pendingPlayMovie) {
-      handleLaunchPlayer(pendingPlayMovie, profile.id);
-      setPendingPlayMovie(null);
+    if (pendingPlayItem) {
+      handleLaunchPlayer(pendingPlayItem, 'vidsrc', 1, 1, profile.id);
+      setPendingPlayItem(null);
     }
   };
 
@@ -254,19 +298,19 @@ export default function App() {
   const currentLikedIds = likesByProfile[currentProfileId] || [];
   const currentContinueEntries = continueByProfile[currentProfileId] || [];
 
-  const handleToggleWatchlist = async (movie: ArchiveMovie) => {
+  const handleToggleWatchlist = async (item: TmdbMediaItem) => {
     if (!user) {
-      setPendingPlayMovie(movie);
+      setPendingPlayItem(item);
       setAuthModalMode('signin');
       setAuthModalOpen(true);
       return;
     }
 
     const existing = watchlistByProfile[currentProfileId] || [];
-    const isAdded = existing.includes(movie.id);
+    const isAdded = existing.includes(item.id);
     const updatedList = isAdded
-      ? existing.filter((id) => id !== movie.id)
-      : [movie.id, ...existing];
+      ? existing.filter((id) => id !== item.id)
+      : [item.id, ...existing];
 
     const updatedMap = {
       ...watchlistByProfile,
@@ -276,17 +320,17 @@ export default function App() {
 
     try {
       localStorage.setItem(
-        `netstream_user_${user.uid}_watchlist`,
+        `netstream_tmdb_user_${user.uid}_watchlist`,
         JSON.stringify(updatedMap)
       );
     } catch {
       // ignore
     }
 
-    // Also sync to Firestore if verified Firebase user
+    // Sync to Firestore if signed in with a verified Firebase account
     if (auth.currentUser && auth.currentUser.emailVerified) {
       const uid = auth.currentUser.uid;
-      const safeItemId = `${currentProfileId}_${movie.identifier}`
+      const safeItemId = `${currentProfileId}_${item.id}`
         .replace(/[^a-zA-Z0-9_-]/g, '_')
         .slice(0, 64);
       const docPath = `users/${uid}/watchlist`;
@@ -297,10 +341,10 @@ export default function App() {
           await setDoc(doc(db, docPath, safeItemId), {
             userId: uid,
             mediaId: safeItemId,
-            title: movie.title.slice(0, 200),
-            mediaType: 'movie',
-            imdbId: movie.identifier.slice(0, 32),
-            tmdbId: String(movie.year),
+            title: item.title.slice(0, 200),
+            mediaType: item.mediaType === 'tv' ? 'series' : 'movie',
+            imdbId: item.imdbId.slice(0, 32),
+            tmdbId: String(item.tmdbId).slice(0, 32),
             addedAt: serverTimestamp(),
           });
         }
@@ -310,42 +354,45 @@ export default function App() {
     }
   };
 
-  const handleToggleLike = (movie: ArchiveMovie) => {
+  const handleToggleLike = (item: TmdbMediaItem) => {
     if (!user) {
-      setPendingPlayMovie(movie);
+      setPendingPlayItem(item);
       setAuthModalMode('signin');
       setAuthModalOpen(true);
       return;
     }
     const existing = likesByProfile[currentProfileId] || [];
-    const isLiked = existing.includes(movie.id);
+    const isLiked = existing.includes(item.id);
     const updatedList = isLiked
-      ? existing.filter((id) => id !== movie.id)
-      : [movie.id, ...existing];
+      ? existing.filter((id) => id !== item.id)
+      : [item.id, ...existing];
     const updatedMap = {
       ...likesByProfile,
       [currentProfileId]: updatedList,
     };
     setLikesByProfile(updatedMap);
     try {
-      localStorage.setItem(`netstream_user_${user.uid}_likes`, JSON.stringify(updatedMap));
+      localStorage.setItem(
+        `netstream_tmdb_user_${user.uid}_likes`,
+        JSON.stringify(updatedMap)
+      );
     } catch {
       // ignore
     }
   };
 
-  const recordContinueWatching = (movie: ArchiveMovie, profileIdOverride?: string) => {
+  const recordContinueWatching = (item: TmdbMediaItem, profileIdOverride?: string) => {
     if (!user) return;
     const pid = profileIdOverride || currentProfileId;
     const existing = continueByProfile[pid] || [];
-    const prevEntry = existing.find((e) => e.movieId === movie.id);
+    const prevEntry = existing.find((e) => e.itemId === item.id);
     const nextProgress = prevEntry
       ? Math.min(95, prevEntry.progressPercent + 15)
-      : 28;
+      : 32;
 
     const updatedEntries: ContinueWatchingEntry[] = [
-      { movieId: movie.id, watchedAt: Date.now(), progressPercent: nextProgress },
-      ...existing.filter((e) => e.movieId !== movie.id),
+      { itemId: item.id, watchedAt: Date.now(), progressPercent: nextProgress },
+      ...existing.filter((e) => e.itemId !== item.id),
     ].slice(0, 12);
 
     const updatedMap = {
@@ -354,32 +401,44 @@ export default function App() {
     };
     setContinueByProfile(updatedMap);
     try {
-      localStorage.setItem(`netstream_user_${user.uid}_continue`, JSON.stringify(updatedMap));
+      localStorage.setItem(
+        `netstream_tmdb_user_${user.uid}_continue`,
+        JSON.stringify(updatedMap)
+      );
     } catch {
       // ignore
     }
   };
 
-  const handleLaunchPlayer = (movie: ArchiveMovie, profileIdOverride?: string) => {
+  const handleLaunchPlayer = (
+    item: TmdbMediaItem,
+    tab: PlayerServerTab = 'vidsrc',
+    season = 1,
+    episode = 1,
+    profileIdOverride?: string
+  ) => {
     if (!user) {
-      setPendingPlayMovie(movie);
+      setPendingPlayItem(item);
       setAuthModalMode('signin');
       setAuthModalOpen(true);
       return;
     }
-    recordContinueWatching(movie, profileIdOverride);
-    setMoreInfoMovie(null);
-    setActivePlayerMovie(movie);
+    recordContinueWatching(item, profileIdOverride);
+    setMoreInfoItem(null);
+    setActivePlayerTab(tab);
+    setActivePlayerSeason(season);
+    setActivePlayerEpisode(episode);
+    setActivePlayerItem(item);
   };
 
-  const handleOpenMoreInfo = (movie: ArchiveMovie) => {
+  const handleOpenMoreInfo = (item: TmdbMediaItem) => {
     if (!user) {
-      setPendingPlayMovie(movie);
+      setPendingPlayItem(item);
       setAuthModalMode('signin');
       setAuthModalOpen(true);
       return;
     }
-    setMoreInfoMovie(movie);
+    setMoreInfoItem(item);
   };
 
   const handleAuthSuccess = (authenticatedUser: AppUserProfile) => {
@@ -390,7 +449,7 @@ export default function App() {
 
   const handleSignOut = async () => {
     if (user) {
-      sessionStorage.removeItem(`netstream_user_${user.uid}_active_profile_id`);
+      sessionStorage.removeItem(`netstream_tmdb_user_${user.uid}_active_profile_id`);
     }
     await signOutAccount();
     setUser(null);
@@ -399,112 +458,84 @@ export default function App() {
     setActiveNav('home');
   };
 
-  // Profile-aware movie catalog (respects Kids toggle when activeProfile.isKids is true)
-  const profileMovies = useMemo(() => {
-    if (activeProfile?.isKids) {
-      return movies.filter((m) => m.isKidsFriendly);
-    }
-    return movies;
-  }, [movies, activeProfile?.isKids]);
+  // Helper to filter items for Kids profile if active
+  const filterByKids = (list: TmdbMediaItem[]) =>
+    activeProfile?.isKids ? list.filter((i) => i.isKidsFriendly) : list;
 
-  const spotlightMovie = useMemo(() => {
-    return (
-      profileMovies.find((m) => m.identifier === 'Charade1963') ||
-      profileMovies[0] ||
-      FALLBACK_ARCHIVE_MOVIES[0]
-    );
-  }, [profileMovies]);
+  const top10Trending = useMemo(
+    () => filterByKids(sections.trendingAllDay).slice(0, 10),
+    [sections.trendingAllDay, activeProfile?.isKids]
+  );
+  const popularMoviesRow = useMemo(
+    () => filterByKids(sections.popularMovies),
+    [sections.popularMovies, activeProfile?.isKids]
+  );
+  const topRatedMoviesRow = useMemo(
+    () => filterByKids(sections.topRatedMovies),
+    [sections.topRatedMovies, activeProfile?.isKids]
+  );
+  const popularTvRow = useMemo(
+    () => filterByKids(sections.popularTv),
+    [sections.popularTv, activeProfile?.isKids]
+  );
+  const actionSciFiRow = useMemo(
+    () => filterByKids(sections.actionSciFiMovies),
+    [sections.actionSciFiMovies, activeProfile?.isKids]
+  );
+  const horrorMysteryRow = useMemo(
+    () => filterByKids(sections.horrorMysteryMovies),
+    [sections.horrorMysteryMovies, activeProfile?.isKids]
+  );
+  const profileAllItems = useMemo(
+    () => filterByKids(sections.allItems),
+    [sections.allItems, activeProfile?.isKids]
+  );
 
-  // Category Row slices (all > 60 minutes)
-  const top10Movies = useMemo(() => {
-    return profileMovies
-      .slice()
-      .sort((a, b) => (b.downloads || 0) - (a.downloads || 0))
-      .slice(0, 10);
-  }, [profileMovies]);
+  const spotlightItem = useMemo(
+    () => top10Trending[0] || profileAllItems[0] || FALLBACK_TMDB_ITEMS[0],
+    [top10Trending, profileAllItems]
+  );
 
-  const continueWatchingMovies = useMemo(() => {
+  const continueWatchingItems = useMemo(() => {
     return currentContinueEntries
       .map((entry) => {
-        const found = profileMovies.find((m) => m.id === entry.movieId);
-        return found ? { movie: found, progressPercent: entry.progressPercent } : null;
+        const found = profileAllItems.find((i) => i.id === entry.itemId);
+        return found ? { item: found, progressPercent: entry.progressPercent } : null;
       })
-      .filter((x): x is { movie: ArchiveMovie; progressPercent: number } => x !== null);
-  }, [currentContinueEntries, profileMovies]);
+      .filter((x): x is { item: TmdbMediaItem; progressPercent: number } => x !== null);
+  }, [currentContinueEntries, profileAllItems]);
 
-  const trendingMovies = useMemo(() => profileMovies.slice(0, 12), [profileMovies]);
-
-  const actionAdventureMovies = useMemo(
-    () =>
-      profileMovies.filter(
-        (m) => m.genres.includes('Action') || m.genres.includes('Adventure')
-      ),
-    [profileMovies]
-  );
-
-  const sciFiThrillerMovies = useMemo(
-    () =>
-      profileMovies.filter(
-        (m) => m.genres.includes('Sci-Fi') || m.genres.includes('Thriller')
-      ),
-    [profileMovies]
-  );
-
-  const horrorMysteryMovies = useMemo(
-    () =>
-      profileMovies.filter(
-        (m) => m.genres.includes('Horror') || m.genres.includes('Mystery')
-      ),
-    [profileMovies]
-  );
-
-  const comedyClassicMovies = useMemo(
-    () =>
-      profileMovies.filter(
-        (m) => m.genres.includes('Comedy') || m.genres.includes('Classic Cinema')
-      ),
-    [profileMovies]
-  );
-
-  const docWorldMovies = useMemo(
-    () =>
-      profileMovies.filter(
-        (m) => m.genres.includes('Documentaries') || m.genres.includes('World Cinema')
-      ),
-    [profileMovies]
-  );
-
-  const myListMovies = useMemo(
-    () => profileMovies.filter((m) => currentWatchlistIds.includes(m.id)),
-    [profileMovies, currentWatchlistIds]
+  const myListItems = useMemo(
+    () => profileAllItems.filter((i) => currentWatchlistIds.includes(i.id)),
+    [profileAllItems, currentWatchlistIds]
   );
 
   const allGenres = useMemo(() => {
     const set = new Set<string>(['All']);
-    profileMovies.forEach((m) => m.genres.forEach((g) => set.add(g)));
+    profileAllItems.forEach((i) => i.genres.forEach((g) => set.add(g)));
     return Array.from(set);
-  }, [profileMovies]);
+  }, [profileAllItems]);
 
-  const filteredMovies = useMemo(() => {
-    return profileMovies.filter((movie) => {
-      if (activeNav === 'classics' && movie.year > 1955) return false;
-      if (activeNav === 'top10' && !top10Movies.some((t) => t.id === movie.id)) return false;
-      if (activeNav === 'mylist' && !currentWatchlistIds.includes(movie.id)) return false;
-      if (selectedGenre !== 'All' && !movie.genres.includes(selectedGenre)) return false;
-
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        return (
-          movie.title.toLowerCase().includes(q) ||
-          movie.identifier.toLowerCase().includes(q) ||
-          movie.director.toLowerCase().includes(q) ||
-          movie.cast.some((c) => c.toLowerCase().includes(q)) ||
-          movie.genres.some((g) => g.toLowerCase().includes(q))
-        );
-      }
+  const displayedGridItems = useMemo(() => {
+    const baseList = searchQuery.trim() ? searchResults : profileAllItems;
+    return baseList.filter((item) => {
+      if (activeNav === 'movies' && item.mediaType !== 'movie') return false;
+      if (activeNav === 'tv' && item.mediaType !== 'tv') return false;
+      if (activeNav === 'top10' && !top10Trending.some((t) => t.id === item.id))
+        return false;
+      if (activeNav === 'mylist' && !currentWatchlistIds.includes(item.id)) return false;
+      if (selectedGenre !== 'All' && !item.genres.includes(selectedGenre)) return false;
       return true;
     });
-  }, [profileMovies, activeNav, top10Movies, currentWatchlistIds, selectedGenre, searchQuery]);
+  }, [
+    searchQuery,
+    searchResults,
+    profileAllItems,
+    activeNav,
+    top10Trending,
+    currentWatchlistIds,
+    selectedGenre,
+  ]);
 
   // Show Intro Splash Animation on launch
   if (showIntro) {
@@ -524,7 +555,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#141414] text-[#F5F5F5] flex flex-col">
-      {/* Sticky Glassmorphic Top Navbar — 3-Zone Top Bar Contract */}
+      {/* Sticky Glassmorphic Top Navbar — Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-40 flex items-center justify-between gap-8 px-6 lg:px-12 py-4 bg-[#141414]/90 backdrop-blur-md border-b border-neutral-900">
         {/* Zone 1: Single-line Brand Wordmark */}
         <a
@@ -546,7 +577,7 @@ export default function App() {
             [
               { id: 'home', label: 'Home' },
               { id: 'movies', label: 'Movies' },
-              { id: 'classics', label: 'Classics' },
+              { id: 'tv', label: 'TV Series' },
               { id: 'top10', label: 'Top 10' },
               { id: 'mylist', label: 'My List' },
             ] as { id: NavTab; label: string }[]
@@ -556,7 +587,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 if (!user) {
-                  setPendingPlayMovie(null);
+                  setPendingPlayItem(null);
                   setAuthModalMode('signin');
                   setAuthModalOpen(true);
                   return;
@@ -580,7 +611,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                setPendingPlayMovie(null);
+                setPendingPlayItem(null);
                 setAuthModalMode('signin');
                 setAuthModalOpen(true);
               }}
@@ -698,7 +729,7 @@ export default function App() {
           <section className="relative min-h-[560px] lg:min-h-[640px] flex items-center overflow-hidden border-b border-neutral-900">
             <img
               src={HERO_BACKDROP_IMAGE}
-              alt="NetStream Feature Cinema Backdrop"
+              alt="NetStream TMDB v3 Backdrop"
               referrerPolicy="no-referrer"
               className="absolute inset-0 w-full h-full object-cover object-center scale-105"
             />
@@ -707,25 +738,25 @@ export default function App() {
 
             <div className="relative z-10 max-w-5xl mx-auto px-6 lg:px-12 py-20 w-full">
               <p className="text-xs font-semibold tracking-widest uppercase text-[#E50914] mb-3">
-                NETSTREAM · INTERNET ARCHIVE FEATURE-LENGTH (&gt; 1 HOUR) CINEMA
+                NETSTREAM · OFFICIAL TMDB API V3 STREAMING EXPERIENCE
               </p>
               <h1
                 className="font-display text-5xl sm:text-6xl lg:text-7xl text-white tracking-wide max-w-3xl leading-[1.02]"
                 style={{ textWrap: 'balance' }}
               >
-                Unlimited Full-Length Feature Movies. Direct Theater Streaming.
+                Unlimited Movies, Prestige TV Series &amp; Official Trailers.
               </h1>
               <p className="mt-4 text-base sm:text-lg text-neutral-300 max-w-2xl leading-relaxed">
-                Stream classic masterpieces, sci-fi thrillers, horror legends, and world cinema over
-                60 minutes long directly from Internet Archive (<code className="font-mono-code">archive.org</code>)
-                with zero pop-up ads.
+                Powered by TMDB API v3 Bearer authentication with high-resolution posters, official
+                YouTube trailers, and instant server switching between VidSrc (TMDB ID) and 2Embed
+                (IMDB ID).
               </p>
 
               {/* Email/Password Get Started Form */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  setPendingPlayMovie(null);
+                  setPendingPlayItem(null);
                   setAuthModalMode('signup');
                   setAuthModalOpen(true);
                 }}
@@ -754,65 +785,54 @@ export default function App() {
               </form>
 
               <div className="mt-6 flex flex-wrap items-center gap-4 text-xs text-neutral-400">
-                <span>100% Feature-Length (&gt; 1 Hour)</span>
+                <span>TMDB API v3 (Authorization: Bearer)</span>
                 <span aria-hidden="true">·</span>
-                <span>Direct Archive.org Embed Player</span>
+                <span>Official YouTube Trailers + VidSrc &amp; 2Embed</span>
                 <span aria-hidden="true">·</span>
-                <span>Up to 4 &ldquo;Who&apos;s Watching?&rdquo; Viewer Profiles</span>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    playNetStreamChord();
-                    setShowIntro(true);
-                  }}
-                  className="text-neutral-200 hover:text-white underline cursor-pointer"
-                >
-                  Replay Intro Animation
-                </button>
+                <span>Up to 4 &ldquo;Who&apos;s Watching?&rdquo; Profiles</span>
               </div>
             </div>
           </section>
 
-          {/* Top 10 Preview Row on Landing Page */}
+          {/* Top 10 Today Preview Row (/trending/all/day) */}
           <section className="max-w-[1440px] mx-auto px-6 lg:px-12 py-12 space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div>
                 <h2 className="font-display text-3xl tracking-wide text-white">
-                  Top 10 Feature Movies on NetStream Today
+                  Top 10 Trending on NetStream Today (/trending/all/day)
                 </h2>
                 <p className="text-sm text-neutral-400 mt-1">
-                  Click any full-length feature below to sign in with Firebase Email &amp; Password
-                  and start watching immediately.
+                  Select any trending movie or TV series below to sign in with Firebase Email &amp;
+                  Password and launch the player.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => {
-                  setPendingPlayMovie(null);
+                  setPendingPlayItem(null);
                   setAuthModalMode('signin');
                   setAuthModalOpen(true);
                 }}
                 className="px-4 py-2 rounded bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-xs font-semibold text-white flex items-center gap-2 self-start sm:self-auto cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Lock className="w-3.5 h-3.5 text-[#E50914]" />
-                <span>Sign In to Unlock All {movies.length} Feature Films</span>
+                <span>Sign In to Unlock Full Catalog</span>
               </button>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-5">
-              {top10Movies.map((movie, idx) => (
+              {top10Trending.map((item, idx) => (
                 <div
-                  key={movie.id}
-                  onClick={() => handleLaunchPlayer(movie)}
+                  key={item.id}
+                  onClick={() => handleLaunchPlayer(item)}
                   className="group relative rounded-md overflow-hidden bg-[#181818] border border-neutral-800 hover:border-[#E50914] transition-transform duration-200 hover:-translate-y-1 cursor-pointer flex flex-col"
                 >
                   <div className="relative aspect-[3/4] w-full overflow-hidden bg-neutral-900">
                     <ResilientPoster
-                      src={movie.posterUrl}
-                      alt={movie.title}
-                      title={movie.title}
-                      subtitle={movie.runtimeDisplay}
+                      src={item.posterUrl}
+                      alt={item.title}
+                      title={item.title}
+                      subtitle={`TMDB ${item.tmdbId}`}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/25 to-transparent" />
@@ -828,18 +848,18 @@ export default function App() {
                     <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
                       <div className="px-3.5 py-2 rounded bg-[#E50914] text-white text-xs font-semibold flex items-center gap-1.5 shadow-xl">
                         <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Sign In to Play</span>
+                        <span>Sign In to Watch</span>
                       </div>
                     </div>
 
                     <div className="absolute bottom-2.5 left-3 right-3">
-                      <h3 className="text-sm font-semibold text-white truncate">{movie.title}</h3>
+                      <h3 className="text-sm font-semibold text-white truncate">{item.title}</h3>
                       <div className="flex items-center gap-1.5 text-[11px] text-neutral-300 mt-0.5 font-mono-code">
-                        <span>{movie.year}</span>
+                        <span>{item.releaseYear}</span>
                         <span aria-hidden="true">·</span>
-                        <span>{movie.runtimeDisplay}</span>
+                        <span>{item.mediaType.toUpperCase()}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="text-emerald-400">{movie.matchScore}%</span>
+                        <span className="text-emerald-400">{item.matchScore}%</span>
                       </div>
                     </div>
                   </div>
@@ -887,11 +907,11 @@ export default function App() {
       ) : (
         /* AUTHENTICATED FULL NETFLIX HOME UI */
         <main className="flex-1">
-          {/* Full-Bleed Spotlight Hero Banner */}
+          {/* Full-Bleed Hero Spotlight (/trending/all/day) */}
           <section className="relative min-h-[480px] lg:min-h-[560px] flex items-end overflow-hidden border-b border-neutral-900">
             <img
-              src={spotlightMovie.backdropUrl || HERO_BACKDROP_IMAGE}
-              alt={spotlightMovie.title}
+              src={spotlightItem.backdropUrl || HERO_BACKDROP_IMAGE}
+              alt={spotlightItem.title}
               referrerPolicy="no-referrer"
               className="absolute inset-0 w-full h-full object-cover object-center"
             />
@@ -903,47 +923,53 @@ export default function App() {
                 <span className="text-[#E50914] font-semibold">NETSTREAM SPOTLIGHT</span>
                 <span aria-hidden="true">·</span>
                 <span className="text-emerald-400 font-semibold">
-                  {spotlightMovie.matchScore}% Match
+                  {spotlightItem.matchScore}% Match
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>{spotlightMovie.year}</span>
+                <span>{spotlightItem.releaseYear}</span>
                 <span aria-hidden="true">·</span>
-                <span>{spotlightMovie.rating}</span>
+                <span>{spotlightItem.maturityRating}</span>
                 <span aria-hidden="true">·</span>
-                <span>{spotlightMovie.runtimeDisplay}</span>
+                <span>{spotlightItem.runtimeDisplay}</span>
                 <span aria-hidden="true">·</span>
-                <span>Archive ID: {spotlightMovie.identifier}</span>
+                <span>TMDB {spotlightItem.tmdbId}</span>
+                <span aria-hidden="true">·</span>
+                <span>IMDB {spotlightItem.imdbId}</span>
               </div>
 
               <h1
                 className="font-display text-5xl sm:text-6xl lg:text-7xl text-white tracking-wide max-w-3xl leading-none"
                 style={{ textWrap: 'balance' }}
               >
-                {spotlightMovie.title}
+                {spotlightItem.title}
               </h1>
 
               <p className="mt-3 text-sm sm:text-base text-neutral-200 max-w-2xl leading-relaxed">
-                {spotlightMovie.overview}
-              </p>
-
-              <p className="mt-2 text-xs text-neutral-400">
-                Directed by <span className="text-neutral-200">{spotlightMovie.director}</span> ·
-                Starring <span className="text-neutral-200">{spotlightMovie.cast.join(', ')}</span>
+                {spotlightItem.overview}
               </p>
 
               <div className="mt-6 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => handleLaunchPlayer(spotlightMovie)}
+                  onClick={() => handleLaunchPlayer(spotlightItem, 'vidsrc')}
                   className="px-6 py-3 rounded bg-white hover:bg-neutral-200 text-black text-sm font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  <span>Play ({spotlightMovie.runtimeDisplay})</span>
+                  <span>Play Stream</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => handleOpenMoreInfo(spotlightMovie)}
+                  onClick={() => handleLaunchPlayer(spotlightItem, 'trailer')}
+                  className="px-5 py-3 rounded bg-[#E50914] hover:bg-[#f6121d] text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Youtube className="w-4 h-4" />
+                  <span>Official Trailer</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenMoreInfo(spotlightItem)}
                   className="px-5 py-3 rounded bg-neutral-800/90 hover:bg-neutral-700 text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Info className="w-4 h-4" />
@@ -952,10 +978,10 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => handleToggleWatchlist(spotlightMovie)}
+                  onClick={() => handleToggleWatchlist(spotlightItem)}
                   className="px-4 py-3 rounded bg-neutral-900/90 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 text-sm font-medium flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  {currentWatchlistIds.includes(spotlightMovie.id) ? (
+                  {currentWatchlistIds.includes(spotlightItem.id) ? (
                     <>
                       <Check className="w-4 h-4 text-[#E50914]" />
                       <span>In My List</span>
@@ -971,7 +997,7 @@ export default function App() {
             </div>
           </section>
 
-          {/* Live Instant Search Bar & Genre Filters */}
+          {/* Live Multi-Search (/search/multi?query={query}) & Genre Filters */}
           <section className="max-w-[1440px] mx-auto px-6 lg:px-12 pt-7 pb-3">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-neutral-800/80">
               <div className="relative w-full lg:w-96">
@@ -980,7 +1006,7 @@ export default function App() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Instant search title, actor, director, or Archive ID..."
+                  placeholder="Live TMDB multi-search (/search/multi)..."
                   className="w-full pl-10 pr-4 py-2 bg-[#1c1c1c] border border-neutral-800 rounded text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-[#E50914]"
                 />
               </div>
@@ -1004,8 +1030,7 @@ export default function App() {
 
               <div className="text-xs text-neutral-400 font-mono-code shrink-0">
                 <span>
-                  {profileMovies.length} Feature Films (&gt; 1h){' '}
-                  {liveArchiveCount > 0 ? `· +${liveArchiveCount} Live Archive.org` : ''}
+                  TMDB API v3 ({sections.isLiveTmdbConnected ? 'Live Bearer Token' : 'Curated HD Catalog'})
                 </span>
               </div>
             </div>
@@ -1016,14 +1041,16 @@ export default function App() {
             <section className="max-w-[1440px] mx-auto px-6 lg:px-12 py-6">
               <div className="flex items-center justify-between mb-5">
                 <h2 className="font-display text-3xl tracking-wide text-white">
-                  {activeNav === 'top10'
-                    ? 'Top 10 Movies on NetStream Today'
-                    : activeNav === 'classics'
-                      ? 'Golden Age Classic Cinema'
-                      : activeNav === 'mylist'
-                        ? `My List for ${activeProfile?.name}`
-                        : 'Feature Film Results'}{' '}
-                  ({filteredMovies.length})
+                  {searchQuery.trim()
+                    ? `TMDB Multi-Search Results for "${searchQuery}"`
+                    : activeNav === 'top10'
+                      ? 'Top 10 Trending Today (/trending/all/day)'
+                      : activeNav === 'movies'
+                        ? 'Feature Movies (/movie/popular)'
+                        : activeNav === 'tv'
+                          ? 'Popular TV Series (/tv/popular)'
+                          : `My List for ${activeProfile?.name}`}{' '}
+                  ({displayedGridItems.length})
                 </h2>
                 {(searchQuery || selectedGenre !== 'All' || activeNav !== 'home') && (
                   <button
@@ -1040,10 +1067,14 @@ export default function App() {
                 )}
               </div>
 
-              {filteredMovies.length === 0 ? (
+              {isSearching ? (
+                <div className="p-12 text-center text-sm text-neutral-400 font-mono-code">
+                  Querying /search/multi?query={encodeURIComponent(searchQuery)}...
+                </div>
+              ) : displayedGridItems.length === 0 ? (
                 <div className="p-12 rounded-md bg-[#181818] border border-neutral-800 text-center space-y-3">
                   <p className="text-base font-medium text-white">
-                    No feature-length films matched your filter.
+                    No movies or TV shows matched your current filter.
                   </p>
                   <button
                     type="button"
@@ -1059,154 +1090,135 @@ export default function App() {
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
-                  {filteredMovies.map((movie, idx) => (
-                    <NetflixMovieCard
-                      key={movie.id}
-                      movie={movie}
+                  {displayedGridItems.map((item, idx) => (
+                    <NetflixMediaCard
+                      key={item.id}
+                      item={item}
                       rankBadge={activeNav === 'top10' ? idx + 1 : undefined}
-                      isInWatchlist={currentWatchlistIds.includes(movie.id)}
-                      isLiked={currentLikedIds.includes(movie.id)}
-                      onPlay={() => handleLaunchPlayer(movie)}
-                      onToggleWatchlist={() => handleToggleWatchlist(movie)}
-                      onToggleLike={() => handleToggleLike(movie)}
-                      onMoreInfo={() => handleOpenMoreInfo(movie)}
+                      isInWatchlist={currentWatchlistIds.includes(item.id)}
+                      isLiked={currentLikedIds.includes(item.id)}
+                      onPlay={() => handleLaunchPlayer(item, 'vidsrc')}
+                      onToggleWatchlist={() => handleToggleWatchlist(item)}
+                      onToggleLike={() => handleToggleLike(item)}
+                      onMoreInfo={() => handleOpenMoreInfo(item)}
                     />
                   ))}
                 </div>
               )}
             </section>
           ) : (
-            /* ALL 9 REQUESTED INTERACTIVE NETFLIX HORIZONTAL SCROLL ROWS */
+            /* ALL REQUESTED TMDB API V3 HORIZONTAL NETFLIX ROWS */
             <div className="max-w-[1440px] mx-auto px-6 lg:px-12 py-6 space-y-10">
-              {/* 1. Continue Watching for {ProfileName} */}
-              {continueWatchingMovies.length > 0 && (
+              {/* Continue Watching for {ProfileName} */}
+              {continueWatchingItems.length > 0 && (
                 <NetflixHorizontalRow
                   title={`Continue Watching for ${activeProfile?.name || 'You'}`}
-                  subtitle="Persisted automatically whenever you open a movie"
-                  movies={continueWatchingMovies.map((c) => c.movie)}
-                  progressByMovieId={Object.fromEntries(
-                    continueWatchingMovies.map((c) => [c.movie.id, c.progressPercent])
+                  subtitle="Persisted automatically per viewer profile"
+                  items={continueWatchingItems.map((c) => c.item)}
+                  progressByItemId={Object.fromEntries(
+                    continueWatchingItems.map((c) => [c.item.id, c.progressPercent])
                   )}
                   watchlistIds={currentWatchlistIds}
                   likedIds={currentLikedIds}
-                  onPlay={handleLaunchPlayer}
+                  onPlay={(item) => handleLaunchPlayer(item, 'vidsrc')}
                   onToggleWatchlist={handleToggleWatchlist}
                   onToggleLike={handleToggleLike}
                   onMoreInfo={handleOpenMoreInfo}
                 />
               )}
 
-              {/* 2. Top 10 Movies on NetStream Today */}
+              {/* 1. Hero Spotlight & Top 10 Today: /trending/all/day */}
               <NetflixHorizontalRow
-                title="Top 10 Movies on NetStream Today"
-                subtitle="Most-streamed full-length feature films (> 1 hour) from Internet Archive"
-                movies={top10Movies}
+                title="Top 10 on NetStream Today"
+                subtitle="TMDB v3 /trending/all/day"
+                items={top10Trending}
                 showTop10Rank
                 watchlistIds={currentWatchlistIds}
                 likedIds={currentLikedIds}
-                onPlay={handleLaunchPlayer}
+                onPlay={(item) => handleLaunchPlayer(item, 'vidsrc')}
                 onToggleWatchlist={handleToggleWatchlist}
                 onToggleLike={handleToggleLike}
                 onMoreInfo={handleOpenMoreInfo}
               />
 
-              {/* 3. Trending Now */}
+              {/* 2. Popular Movies: /movie/popular */}
               <NetflixHorizontalRow
-                title="Trending Now"
-                subtitle="Directly embeddable feature presentations"
-                movies={trendingMovies}
+                title="Popular Movies"
+                subtitle="TMDB v3 /movie/popular"
+                items={popularMoviesRow}
                 watchlistIds={currentWatchlistIds}
                 likedIds={currentLikedIds}
-                onPlay={handleLaunchPlayer}
+                onPlay={(item) => handleLaunchPlayer(item, 'vidsrc')}
                 onToggleWatchlist={handleToggleWatchlist}
                 onToggleLike={handleToggleLike}
                 onMoreInfo={handleOpenMoreInfo}
               />
 
-              {/* 4. Action & Adventure */}
-              {actionAdventureMovies.length > 0 && (
+              {/* 3. Popular TV Series: /tv/popular */}
+              <NetflixHorizontalRow
+                title="Popular TV Series"
+                subtitle="TMDB v3 /tv/popular · Includes Season & Episode Selector"
+                items={popularTvRow}
+                watchlistIds={currentWatchlistIds}
+                likedIds={currentLikedIds}
+                onPlay={(item) => handleLaunchPlayer(item, 'vidsrc')}
+                onToggleWatchlist={handleToggleWatchlist}
+                onToggleLike={handleToggleLike}
+                onMoreInfo={handleOpenMoreInfo}
+              />
+
+              {/* 4. Top Rated Movies: /movie/top_rated */}
+              <NetflixHorizontalRow
+                title="Top Rated Movies"
+                subtitle="TMDB v3 /movie/top_rated"
+                items={topRatedMoviesRow}
+                watchlistIds={currentWatchlistIds}
+                likedIds={currentLikedIds}
+                onPlay={(item) => handleLaunchPlayer(item, 'vidsrc')}
+                onToggleWatchlist={handleToggleWatchlist}
+                onToggleLike={handleToggleLike}
+                onMoreInfo={handleOpenMoreInfo}
+              />
+
+              {/* 5. Action & Sci-Fi Movies: /discover/movie?with_genres=28,878 */}
+              {actionSciFiRow.length > 0 && (
                 <NetflixHorizontalRow
-                  title="Action & Adventure"
-                  subtitle="High-stakes locomotive chases, swashbucklers, and classic westerns"
-                  movies={actionAdventureMovies}
+                  title="Action & Sci-Fi Blockbusters"
+                  subtitle="TMDB v3 /discover/movie?with_genres=28,878"
+                  items={actionSciFiRow}
                   watchlistIds={currentWatchlistIds}
                   likedIds={currentLikedIds}
-                  onPlay={handleLaunchPlayer}
+                  onPlay={(item) => handleLaunchPlayer(item, 'vidsrc')}
                   onToggleWatchlist={handleToggleWatchlist}
                   onToggleLike={handleToggleLike}
                   onMoreInfo={handleOpenMoreInfo}
                 />
               )}
 
-              {/* 5. Sci-Fi & Thrillers */}
-              {sciFiThrillerMovies.length > 0 && (
-                <NetflixHorizontalRow
-                  title="Sci-Fi & Thrillers"
-                  subtitle="Dystopian futures, film noir mysteries, and suspense"
-                  movies={sciFiThrillerMovies}
-                  watchlistIds={currentWatchlistIds}
-                  likedIds={currentLikedIds}
-                  onPlay={handleLaunchPlayer}
-                  onToggleWatchlist={handleToggleWatchlist}
-                  onToggleLike={handleToggleLike}
-                  onMoreInfo={handleOpenMoreInfo}
-                />
-              )}
-
-              {/* 6. Horror & Mystery */}
-              {horrorMysteryMovies.length > 0 && (
+              {/* 6. Horror & Mystery: /discover/movie?with_genres=27,9648 */}
+              {horrorMysteryRow.length > 0 && (
                 <NetflixHorizontalRow
                   title="Horror & Mystery"
-                  subtitle="Supernatural classics, haunted mansions, and detective cases"
-                  movies={horrorMysteryMovies}
+                  subtitle="TMDB v3 /discover/movie?with_genres=27,9648"
+                  items={horrorMysteryRow}
                   watchlistIds={currentWatchlistIds}
                   likedIds={currentLikedIds}
-                  onPlay={handleLaunchPlayer}
+                  onPlay={(item) => handleLaunchPlayer(item, 'vidsrc')}
                   onToggleWatchlist={handleToggleWatchlist}
                   onToggleLike={handleToggleLike}
                   onMoreInfo={handleOpenMoreInfo}
                 />
               )}
 
-              {/* 7. Comedy & Classic Cinema */}
-              {comedyClassicMovies.length > 0 && (
-                <NetflixHorizontalRow
-                  title="Comedy & Classic Cinema"
-                  subtitle="Screwball comedies, musical romances, and Golden Age masterpieces"
-                  movies={comedyClassicMovies}
-                  watchlistIds={currentWatchlistIds}
-                  likedIds={currentLikedIds}
-                  onPlay={handleLaunchPlayer}
-                  onToggleWatchlist={handleToggleWatchlist}
-                  onToggleLike={handleToggleLike}
-                  onMoreInfo={handleOpenMoreInfo}
-                />
-              )}
-
-              {/* 8. Documentaries & World Cinema */}
-              {docWorldMovies.length > 0 && (
-                <NetflixHorizontalRow
-                  title="Documentaries & World Cinema"
-                  subtitle="International landmark cinema and feature documentaries"
-                  movies={docWorldMovies}
-                  watchlistIds={currentWatchlistIds}
-                  likedIds={currentLikedIds}
-                  onPlay={handleLaunchPlayer}
-                  onToggleWatchlist={handleToggleWatchlist}
-                  onToggleLike={handleToggleLike}
-                  onMoreInfo={handleOpenMoreInfo}
-                />
-              )}
-
-              {/* 9. My List */}
-              {myListMovies.length > 0 && (
+              {/* My List */}
+              {myListItems.length > 0 && (
                 <NetflixHorizontalRow
                   title={`My List (${activeProfile?.name})`}
-                  subtitle="Your saved feature-length watchlist"
-                  movies={myListMovies}
+                  subtitle="Saved to your viewer profile"
+                  items={myListItems}
                   watchlistIds={currentWatchlistIds}
                   likedIds={currentLikedIds}
-                  onPlay={handleLaunchPlayer}
+                  onPlay={(item) => handleLaunchPlayer(item, 'vidsrc')}
                   onToggleWatchlist={handleToggleWatchlist}
                   onToggleLike={handleToggleLike}
                   onMoreInfo={handleOpenMoreInfo}
@@ -1225,8 +1237,7 @@ export default function App() {
               NETSTREAM
             </span>
             <span>
-              Powered by Firebase Auth &amp; Internet Archive (<code className="font-mono-code">archive.org</code>)
-              Feature-Length Cinema
+              Powered by Firebase Auth &amp; TMDB API v3 (<code className="font-mono-code">Authorization: Bearer</code>)
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-4 text-neutral-400">
@@ -1261,39 +1272,42 @@ export default function App() {
         isOpen={authModalOpen}
         initialMode={authModalMode}
         initialEmail={landingEmailInput}
-        pendingTitle={pendingPlayMovie}
+        pendingTitle={pendingPlayItem}
         onClose={() => {
           setAuthModalOpen(false);
-          setPendingPlayMovie(null);
+          setPendingPlayItem(null);
         }}
         onSuccess={handleAuthSuccess}
       />
 
-      {/* "More Info" Detail Modal */}
+      {/* "More Info" Detail Modal (fetches /movie/{id} or /tv/{id} with append_to_response=external_ids,videos,similar) */}
       <MoreInfoModal
-        movie={moreInfoMovie}
-        allMovies={profileMovies}
-        isInWatchlist={moreInfoMovie ? currentWatchlistIds.includes(moreInfoMovie.id) : false}
-        isLiked={moreInfoMovie ? currentLikedIds.includes(moreInfoMovie.id) : false}
-        onPlay={(m) => handleLaunchPlayer(m)}
+        item={moreInfoItem}
+        allItems={profileAllItems}
+        isInWatchlist={moreInfoItem ? currentWatchlistIds.includes(moreInfoItem.id) : false}
+        isLiked={moreInfoItem ? currentLikedIds.includes(moreInfoItem.id) : false}
+        onPlay={(item, mode = 'vidsrc', s = 1, e = 1) =>
+          handleLaunchPlayer(item, mode, s, e)
+        }
         onToggleWatchlist={handleToggleWatchlist}
         onToggleLike={handleToggleLike}
-        onSelectRelated={(m) => setMoreInfoMovie(m)}
-        onClose={() => setMoreInfoMovie(null)}
+        onSelectRelated={(item) => setMoreInfoItem(item)}
+        onClose={() => setMoreInfoItem(null)}
       />
 
-      {/* Full-Screen-Ready Internet Archive Theater Player Modal */}
+      {/* Clean Player Modal (Official Trailer + Server 1 VidSrc + Server 2 2Embed) */}
       <StreamPlayerModal
-        movie={activePlayerMovie}
-        allMovies={profileMovies}
+        item={activePlayerItem}
+        initialServerTab={activePlayerTab}
+        initialSeason={activePlayerSeason}
+        initialEpisode={activePlayerEpisode}
         isInWatchlist={
-          activePlayerMovie ? currentWatchlistIds.includes(activePlayerMovie.id) : false
+          activePlayerItem ? currentWatchlistIds.includes(activePlayerItem.id) : false
         }
-        isLiked={activePlayerMovie ? currentLikedIds.includes(activePlayerMovie.id) : false}
+        isLiked={activePlayerItem ? currentLikedIds.includes(activePlayerItem.id) : false}
         onToggleWatchlist={handleToggleWatchlist}
         onToggleLike={handleToggleLike}
-        onSelectWatchNext={(nextMovie) => handleLaunchPlayer(nextMovie)}
-        onClose={() => setActivePlayerMovie(null)}
+        onClose={() => setActivePlayerItem(null)}
       />
     </div>
   );
@@ -1302,23 +1316,23 @@ export default function App() {
 interface NetflixHorizontalRowProps {
   title: string;
   subtitle?: string;
-  movies: ArchiveMovie[];
+  items: TmdbMediaItem[];
   showTop10Rank?: boolean;
-  progressByMovieId?: Record<string, number>;
+  progressByItemId?: Record<string, number>;
   watchlistIds: string[];
   likedIds: string[];
-  onPlay: (movie: ArchiveMovie) => void;
-  onToggleWatchlist: (movie: ArchiveMovie) => void;
-  onToggleLike: (movie: ArchiveMovie) => void;
-  onMoreInfo: (movie: ArchiveMovie) => void;
+  onPlay: (item: TmdbMediaItem) => void;
+  onToggleWatchlist: (item: TmdbMediaItem) => void;
+  onToggleLike: (item: TmdbMediaItem) => void;
+  onMoreInfo: (item: TmdbMediaItem) => void;
 }
 
 const NetflixHorizontalRow: React.FC<NetflixHorizontalRowProps> = ({
   title,
   subtitle,
-  movies,
+  items,
   showTop10Rank = false,
-  progressByMovieId,
+  progressByItemId,
   watchlistIds,
   likedIds,
   onPlay,
@@ -1345,7 +1359,6 @@ const NetflixHorizontalRow: React.FC<NetflixHorizontalRowProps> = ({
       </div>
 
       <div className="relative">
-        {/* Left Scroll Arrow */}
         <button
           type="button"
           onClick={() => scrollRow('left')}
@@ -1355,32 +1368,27 @@ const NetflixHorizontalRow: React.FC<NetflixHorizontalRowProps> = ({
           <ChevronLeft className="w-6 h-6" />
         </button>
 
-        {/* Scrollable Movie Cards Container */}
         <div
           ref={rowRef}
           className="flex items-stretch gap-4 overflow-x-auto no-scrollbar pb-2 pt-1 scroll-smooth"
         >
-          {movies.map((movie, idx) => (
-            <div
-              key={movie.id}
-              className="w-52 sm:w-60 shrink-0"
-            >
-              <NetflixMovieCard
-                movie={movie}
+          {items.map((item, idx) => (
+            <div key={item.id} className="w-52 sm:w-60 shrink-0">
+              <NetflixMediaCard
+                item={item}
                 rankBadge={showTop10Rank ? idx + 1 : undefined}
-                progressPercent={progressByMovieId?.[movie.id]}
-                isInWatchlist={watchlistIds.includes(movie.id)}
-                isLiked={likedIds.includes(movie.id)}
-                onPlay={() => onPlay(movie)}
-                onToggleWatchlist={() => onToggleWatchlist(movie)}
-                onToggleLike={() => onToggleLike(movie)}
-                onMoreInfo={() => onMoreInfo(movie)}
+                progressPercent={progressByItemId?.[item.id]}
+                isInWatchlist={watchlistIds.includes(item.id)}
+                isLiked={likedIds.includes(item.id)}
+                onPlay={() => onPlay(item)}
+                onToggleWatchlist={() => onToggleWatchlist(item)}
+                onToggleLike={() => onToggleLike(item)}
+                onMoreInfo={() => onMoreInfo(item)}
               />
             </div>
           ))}
         </div>
 
-        {/* Right Scroll Arrow */}
         <button
           type="button"
           onClick={() => scrollRow('right')}
@@ -1394,8 +1402,8 @@ const NetflixHorizontalRow: React.FC<NetflixHorizontalRowProps> = ({
   );
 };
 
-interface NetflixMovieCardProps {
-  movie: ArchiveMovie;
+interface NetflixMediaCardProps {
+  item: TmdbMediaItem;
   rankBadge?: number;
   progressPercent?: number;
   isInWatchlist: boolean;
@@ -1406,8 +1414,8 @@ interface NetflixMovieCardProps {
   onMoreInfo: () => void;
 }
 
-const NetflixMovieCard: React.FC<NetflixMovieCardProps> = ({
-  movie,
+const NetflixMediaCard: React.FC<NetflixMediaCardProps> = ({
+  item,
   rankBadge,
   progressPercent,
   isInWatchlist,
@@ -1419,21 +1427,19 @@ const NetflixMovieCard: React.FC<NetflixMovieCardProps> = ({
 }) => {
   return (
     <div className="group relative rounded-md overflow-hidden bg-[#181818] border border-neutral-800/90 hover:border-neutral-500 transition-transform duration-200 hover:scale-[1.03] flex flex-col justify-between h-full shadow-lg">
-      {/* Poster Container */}
       <div
         onClick={onPlay}
         className="relative aspect-[3/4] w-full overflow-hidden bg-neutral-900 cursor-pointer"
       >
         <ResilientPoster
-          src={movie.posterUrl}
-          alt={movie.title}
-          title={movie.title}
-          subtitle={movie.runtimeDisplay}
+          src={item.posterUrl}
+          alt={item.title}
+          title={item.title}
+          subtitle={`TMDB ${item.tmdbId}`}
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/25 to-transparent opacity-80 group-hover:opacity-95 transition-opacity" />
 
-        {/* Large Netflix Top 10 Rank Badge when enabled */}
         {rankBadge !== undefined && (
           <div
             className="absolute top-2 left-2.5 font-display text-5xl leading-none text-white drop-shadow-[0_4px_12px_rgba(0,0,0,0.95)] select-none"
@@ -1443,29 +1449,26 @@ const NetflixMovieCard: React.FC<NetflixMovieCardProps> = ({
           </div>
         )}
 
-        {/* Center Hover Play Button */}
         <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
           <div className="w-12 h-12 rounded-full bg-[#E50914] text-white flex items-center justify-center shadow-2xl">
             <Play className="w-5 h-5 fill-current ml-0.5" />
           </div>
         </div>
 
-        {/* Bottom Title & Unboxed Match/Year/Runtime Metadata */}
         <div className="absolute bottom-2.5 left-3 right-3">
-          <h3 className="text-sm font-semibold text-white truncate">{movie.title}</h3>
+          <h3 className="text-sm font-semibold text-white truncate">{item.title}</h3>
           <div className="flex items-center gap-1.5 text-[11px] text-neutral-300 mt-0.5 font-mono-code">
-            <span className="text-emerald-400 font-semibold">{movie.matchScore}%</span>
+            <span className="text-emerald-400 font-semibold">{item.matchScore}%</span>
             <span aria-hidden="true">·</span>
-            <span>{movie.year}</span>
+            <span>{item.releaseYear}</span>
             <span aria-hidden="true">·</span>
-            <span>{movie.runtimeDisplay}</span>
+            <span>{item.runtimeDisplay}</span>
           </div>
           <p className="text-[11px] text-neutral-400 truncate mt-0.5">
-            {movie.genres.slice(0, 3).join(' · ')}
+            {item.genres.slice(0, 3).join(' · ')}
           </p>
         </div>
 
-        {/* Continue Watching Progress Bar */}
         {progressPercent !== undefined && (
           <div className="absolute bottom-0 inset-x-0 h-1 bg-neutral-800">
             <div
@@ -1476,13 +1479,12 @@ const NetflixMovieCard: React.FC<NetflixMovieCardProps> = ({
         )}
       </div>
 
-      {/* Interactive Card Action Bar (Play, + My List, Like/Thumbs-Up, More Info) */}
       <div className="p-2.5 bg-[#181818] border-t border-neutral-800/80 flex items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={onPlay}
-            aria-label={`Play ${movie.title}`}
+            aria-label={`Play ${item.title}`}
             className="w-7 h-7 rounded-full bg-white hover:bg-neutral-200 text-black flex items-center justify-center transition-colors cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
@@ -1504,7 +1506,7 @@ const NetflixMovieCard: React.FC<NetflixMovieCardProps> = ({
           <button
             type="button"
             onClick={onToggleLike}
-            aria-label={`Like ${movie.title}`}
+            aria-label={`Like ${item.title}`}
             className={`w-7 h-7 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
               isLiked
                 ? 'bg-[#E50914]/20 border-[#E50914] text-[#E50914]'
@@ -1518,7 +1520,7 @@ const NetflixMovieCard: React.FC<NetflixMovieCardProps> = ({
         <button
           type="button"
           onClick={onMoreInfo}
-          aria-label={`More info about ${movie.title}`}
+          aria-label={`More info about ${item.title}`}
           className="px-2 py-1 rounded bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-[11px] font-medium text-neutral-300 hover:text-white flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           <Info className="w-3 h-3" />

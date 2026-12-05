@@ -4,16 +4,15 @@ import {
   registerWithEmailPassword,
   loginWithEmailPassword,
   loginWithGooglePopup,
-  firebaseConfig,
   type AppUserProfile,
 } from '../firebase';
-import type { ArchiveMovie } from '../data/catalog';
+import type { TmdbMediaItem } from '../data/catalog';
 
 interface AuthModalProps {
   isOpen: boolean;
   initialMode: 'signin' | 'signup';
   initialEmail?: string;
-  pendingTitle?: ArchiveMovie | null;
+  pendingTitle?: TmdbMediaItem | null;
   onClose: () => void;
   onSuccess: (user: AppUserProfile) => void;
 }
@@ -131,10 +130,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <div className="min-w-0">
               <p className="text-xs text-[#E50914] font-semibold">Member Access Required</p>
               <p className="text-sm font-semibold text-white truncate">
-                Sign in to stream &ldquo;{pendingTitle.title}&rdquo;
+                Sign in to watch &ldquo;{pendingTitle.title}&rdquo;
               </p>
               <p className="text-xs text-neutral-400 font-mono-code">
-                {pendingTitle.year} · {pendingTitle.runtimeDisplay} · Archive.org Direct
+                TMDB {pendingTitle.tmdbId} · IMDB {pendingTitle.imdbId}
               </p>
             </div>
           </div>
@@ -145,7 +144,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </h2>
         <p className="text-sm text-neutral-400 mb-6">
           {mode === 'signin'
-            ? 'Enter your Firebase Email & Password credentials to unlock the full feature-length cinema catalog.'
+            ? 'Enter your Firebase Email & Password credentials to unlock the full TMDB catalog and multi-server player.'
             : 'Register with Email & Password via Firebase Authentication for multi-profile streaming.'}
         </p>
 
