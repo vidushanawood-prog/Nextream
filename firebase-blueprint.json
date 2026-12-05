@@ -1,0 +1,60 @@
+{
+  "entities": {
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "A movie or TV series saved to a user's personal watchlist.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated user who owns this watchlist entry.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mediaId": {
+          "type": "string",
+          "description": "Catalog identifier of the movie or series.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the movie or TV show.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "mediaType": {
+          "type": "string",
+          "description": "Whether the title is a movie or series.",
+          "enum": ["movie", "series"]
+        },
+        "imdbId": {
+          "type": "string",
+          "description": "IMDB identifier (e.g. tt8385148).",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "tmdbId": {
+          "type": "string",
+          "description": "TMDB numeric identifier (e.g. 522931).",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the item was added."
+        }
+      },
+      "required": ["userId", "mediaId", "title", "mediaType", "imdbId", "tmdbId", "addedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/watchlist/{itemId}": {
+      "schema": { "$ref": "#/entities/WatchlistItem" },
+      "description": "Stores personal watchlist items scoped strictly to each authenticated user."
+    }
+  }
+}

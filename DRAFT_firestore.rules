@@ -1,0 +1,79 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Pillar 2: Validation Blueprint for WatchlistItem
+    function isValidWatchlistItem(data) {
+      return data.keys().hasAll(['userId', 'mediaId', 'title', 'mediaType', 'imdbId', 'tmdbId', 'addedAt'])
+        && data.keys().hasOnly(['userId', 'mediaId', 'title', 'mediaType', 'imdbId', 'tmdbId', 'addedAt'])
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.userId == request.auth.uid
+        && data.mediaId is string && data.mediaId.size() >= 1 && data.mediaId.size() <= 64 && data.mediaId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.mediaType is string && (data.mediaType == 'movie' || data.mediaType == 'series')
+        && data.imdbId is string && data.imdbId.size() >= 2 && data.imdbId.size() <= 32
+        && data.tmdbId is string && data.tmdbId.size() >= 1 && data.tmdbId.size() <= 32
+        && data.addedAt is timestamp;
+    }
+
+    match /users/{userId}/watchlist/{itemId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(itemId)
+        && request.auth.uid == userId
+        && existing().userId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && request.auth.uid == userId
+        && existing().userId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(itemId)
+        && request.auth.uid == userId
+        && isValidWatchlistItem(incoming())
+        && incoming().addedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(itemId)
+        && request.auth.uid == userId
+        && existing().userId == request.auth.uid
+        && isValidWatchlistItem(incoming())
+        && incoming().userId == existing().userId
+        && incoming().mediaId == existing().mediaId
+        && incoming().addedAt == existing().addedAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'imdbId', 'tmdbId']);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(itemId)
+        && request.auth.uid == userId
+        && existing().userId == request.auth.uid;
+    }
+  }
+}

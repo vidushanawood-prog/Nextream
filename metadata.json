@@ -1,0 +1,6 @@
+{
+  "name": "NetStream Cinema & Series Streaming",
+  "description": "Netflix-inspired dark-mode movie and TV show streaming web application with Firebase Email/Password authentication, live YTS catalog integration, and multi-endpoint embed player.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
