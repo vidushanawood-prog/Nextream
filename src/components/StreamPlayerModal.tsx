@@ -48,82 +48,102 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<PlayerServerTab>(initialServerTab);
   const [tmdbIdInput, setTmdbIdInput] = useState<string>(
-    item ? String(item.tmdbId) : '693134'
+    item ? String(item.tmdbId) : ''
   );
-  const [imdbIdInput, setImdbIdInput] = useState<string>(item?.imdbId || 'tt15239678');
-  const [trailerKey, setTrailerKey] = useState<string>(
-    item?.youtubeTrailerKey || 'Way9Dexny3w'
+  const [imdbIdInput, setImdbIdInput] = useState<string>(item?.imdbId || '');
+  const [trailerKey, setTrailerKey] = useState<string | null>(
+    item?.youtubeTrailerKey || null
   );
   const [season, setSeason] = useState<number>(initialSeason);
   const [episode, setEpisode] = useState<number>(initialEpisode);
   const [episodes, setEpisodes] = useState<TmdbEpisode[]>([]);
+  const [numberOfSeasons, setNumberOfSeasons] = useState<number>(
+    item?.numberOfSeasons || 1
+  );
+  const [loadingDetails, setLoadingDetails] = useState<boolean>(false);
 
-  // Fetch full TMDB v3 details (`/movie/{id}?append_to_response=external_ids,videos,similar` or `/tv/{id}?append_to_response=external_ids,videos,similar`)
+  // Fetch live TMDB v3 details (`/movie/{id}?append_to_response=external_ids,videos,similar` or `/tv/{id}?append_to_response=external_ids,videos,similar`)
   useEffect(() => {
     if (!item) return;
     let mounted = true;
     setActiveTab(initialServerTab);
     setTmdbIdInput(String(item.tmdbId));
-    setImdbIdInput(item.imdbId);
-    setTrailerKey(item.youtubeTrailerKey);
+    setImdbIdInput(item.imdbId || '');
+    setTrailerKey(item.youtubeTrailerKey || null);
     setSeason(initialSeason);
     setEpisode(initialEpisode);
+    setNumberOfSeasons(item.numberOfSeasons || 1);
+    setLoadingDetails(true);
 
-    fetchTmdbItemFullDetails(item).then((enriched) => {
-      if (!mounted) return;
-      setTmdbIdInput(String(enriched.tmdbId));
-      setImdbIdInput(enriched.imdbId);
-      setTrailerKey(enriched.youtubeTrailerKey);
-    });
+    fetchTmdbItemFullDetails(item)
+      .then((enriched) => {
+        if (!mounted) return;
+        setTmdbIdInput(String(enriched.tmdbId));
+        setImdbIdInput(enriched.imdbId || '');
+        setTrailerKey(enriched.youtubeTrailerKey || null);
+        if (enriched.numberOfSeasons) {
+          setNumberOfSeasons(enriched.numberOfSeasons);
+        }
+      })
+      .catch(() => {
+        // Keep item defaults if detail request fails
+      })
+      .finally(() => {
+        if (mounted) setLoadingDetails(false);
+      });
 
     return () => {
       mounted = false;
     };
   }, [item, initialServerTab, initialSeason, initialEpisode]);
 
-  // Fetch TV season episodes when viewing a TV series
+  // Fetch live TV season episodes (`/tv/{id}/season/{seasonNumber}`) when viewing a TV series
   useEffect(() => {
     if (!item || item.mediaType !== 'tv') {
       setEpisodes([]);
       return;
     }
     let mounted = true;
-    fetchTmdbTvSeasonEpisodes(item.tmdbId, season, item.seasons).then((eps) => {
-      if (!mounted) return;
-      setEpisodes(eps);
-    });
+    fetchTmdbTvSeasonEpisodes(item.tmdbId, season)
+      .then((eps) => {
+        if (!mounted) return;
+        setEpisodes(eps);
+      })
+      .catch(() => {
+        if (mounted) setEpisodes([]);
+      });
     return () => {
       mounted = false;
     };
-  }, [item, season]);
+  }, [item?.tmdbId, item?.mediaType, season]);
 
   if (!item) return null;
 
+  const effectiveTmdbId = tmdbIdInput.trim() || String(item.tmdbId);
+  const effectiveImdbId = imdbIdInput.trim() || item.imdbId || effectiveTmdbId;
+
   const vidSrcUrl = buildVidSrcEmbedUrl(
     item.mediaType,
-    tmdbIdInput || item.tmdbId,
+    effectiveTmdbId,
     season,
     episode
   );
   const twoEmbedUrl = buildTwoEmbedUrl(
     item.mediaType,
-    imdbIdInput || item.imdbId,
+    effectiveImdbId,
     season,
     episode
   );
-  const trailerUrl = buildYoutubeTrailerEmbedUrl(trailerKey);
+  const trailerUrl = trailerKey ? buildYoutubeTrailerEmbedUrl(trailerKey) : null;
 
   const activeIframeUrl =
-    activeTab === 'trailer'
+    activeTab === 'trailer' && trailerUrl
       ? trailerUrl
       : activeTab === '2embed'
         ? twoEmbedUrl
         : vidSrcUrl;
 
-  const seasonCount = Math.max(
-    1,
-    item.numberOfSeasons || item.seasons?.length || 1
-  );
+  const seasonCount = Math.max(1, numberOfSeasons || 1);
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-black/95 backdrop-blur-md flex justify-center p-2 sm:p-5">
@@ -142,8 +162,12 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
             </h2>
             <span className="hidden md:inline text-xs text-neutral-400 font-mono-code shrink-0">
               {item.mediaType === 'tv'
-                ? `S${season}:E${episode} · TMDB ${tmdbIdInput} · IMDB ${imdbIdInput}`
-                : `${item.releaseYear} · TMDB ${tmdbIdInput} · IMDB ${imdbIdInput}`}
+                ? `S${season}:E${episode} · TMDB ${effectiveTmdbId} · IMDB ${
+                    imdbIdInput || (loadingDetails ? 'Loading...' : 'N/A')
+                  }`
+                : `${item.releaseYear} · TMDB ${effectiveTmdbId} · IMDB ${
+                    imdbIdInput || (loadingDetails ? 'Loading...' : 'N/A')
+                  }`}
             </span>
           </div>
 
@@ -215,7 +239,9 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
               }`}
             >
               <Youtube className="w-4 h-4" />
-              <span>Official Trailer (TMDB Videos)</span>
+              <span>
+                Official Trailer {trailerKey ? `(${trailerKey})` : '(TMDB Videos)'}
+              </span>
             </button>
 
             <button
@@ -228,7 +254,7 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
               }`}
             >
               <Server className="w-3.5 h-3.5" />
-              <span>Server 1 (VidSrc · TMDB ID)</span>
+              <span>Server 1 (VidSrc · TMDB {effectiveTmdbId})</span>
             </button>
 
             <button
@@ -241,7 +267,7 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
               }`}
             >
               <Server className="w-3.5 h-3.5" />
-              <span>Server 2 (2Embed · IMDB ID)</span>
+              <span>Server 2 (2Embed · IMDB {effectiveImdbId})</span>
             </button>
           </div>
 
@@ -255,20 +281,36 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
 
         {/* Responsive 16:9 Stream Iframe (allowFullScreen, NO sandbox attribute) */}
         <div className="relative w-full aspect-video bg-black border-b border-neutral-800">
-          <iframe
-            key={activeIframeUrl}
-            src={activeIframeUrl}
-            title={`${item.title} - ${activeTab}`}
-            className="w-full h-full border-0"
-            allowFullScreen
-            referrerPolicy="no-referrer"
-            allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
-          />
+          {activeTab === 'trailer' && !trailerUrl ? (
+            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-3">
+              <p className="text-sm text-neutral-300">
+                {loadingDetails
+                  ? 'Fetching official YouTube trailer key from TMDB API v3 (/videos)...'
+                  : 'No YouTube trailer video key was returned by TMDB for this title.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('vidsrc')}
+                className="px-4 py-2 rounded bg-[#E50914] text-white text-xs font-semibold cursor-pointer"
+              >
+                Switch to Server 1 (VidSrc)
+              </button>
+            </div>
+          ) : (
+            <iframe
+              key={activeIframeUrl}
+              src={activeIframeUrl}
+              title={`${item.title} - ${activeTab}`}
+              className="w-full h-full border-0"
+              allowFullScreen
+              referrerPolicy="no-referrer"
+              allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+            />
+          )}
         </div>
 
         {/* ID / Season / Episode Controls & TV Episode List */}
         <div className="p-5 bg-[#141414] space-y-5">
-          {/* Quick TMDB / IMDB / Season / Episode Bar */}
           <div className="p-4 rounded bg-[#1b1b1b] border border-neutral-800 flex flex-wrap items-end justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-white mr-2">
@@ -296,6 +338,7 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
                   type="text"
                   value={imdbIdInput}
                   onChange={(e) => setImdbIdInput(e.target.value)}
+                  placeholder="tt..."
                   className="w-32 px-2.5 py-1.5 rounded bg-[#111111] border border-neutral-700 text-xs text-white font-mono-code focus:outline-none focus:border-[#E50914]"
                 />
               </div>
@@ -341,15 +384,15 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
               <span>VidSrc: </span>
               <span className="text-neutral-200">
                 {item.mediaType === 'tv'
-                  ? `/embed/tv/${tmdbIdInput}/${season}/${episode}`
-                  : `/embed/movie/${tmdbIdInput}`}
+                  ? `/embed/tv/${effectiveTmdbId}/${season}/${episode}`
+                  : `/embed/movie/${effectiveTmdbId}`}
               </span>
               <span className="mx-2">·</span>
               <span>2Embed: </span>
               <span className="text-neutral-200">
                 {item.mediaType === 'tv'
-                  ? `/embedtv/${imdbIdInput}&s=${season}&e=${episode}`
-                  : `/embed/${imdbIdInput}`}
+                  ? `/embedtv/${effectiveImdbId}&s=${season}&e=${episode}`
+                  : `/embed/${effectiveImdbId}`}
               </span>
             </div>
           </div>
@@ -365,8 +408,8 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
                   </h3>
                 </div>
 
-                <div className="flex items-center gap-1.5">
-                  {Array.from({ length: Math.min(6, seasonCount) }, (_, i) => i + 1).map(
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {Array.from({ length: Math.min(10, seasonCount) }, (_, i) => i + 1).map(
                     (sNum) => (
                       <button
                         key={sNum}

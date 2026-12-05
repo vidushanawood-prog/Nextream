@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Play,
   Plus,
@@ -19,6 +19,7 @@ import {
   Users,
   RotateCcw,
   Youtube,
+  AlertCircle,
 } from 'lucide-react';
 import {
   auth,
@@ -36,8 +37,6 @@ import {
   type AppUserProfile,
 } from './firebase';
 import {
-  FALLBACK_TMDB_ITEMS,
-  HERO_BACKDROP_IMAGE,
   fetchAllTmdbCatalogRows,
   searchTmdbMulti,
   type TmdbMediaItem,
@@ -57,31 +56,26 @@ import {
 type NavTab = 'home' | 'movies' | 'tv' | 'top10' | 'mylist';
 
 interface ContinueWatchingEntry {
-  itemId: string;
+  item: TmdbMediaItem;
   watchedAt: number;
   progressPercent: number;
 }
 
 const FAQ_ITEMS = [
   {
-    question: 'How does NetStream fetch movies and TV series?',
+    question: 'How does NetStream fetch its movie and TV catalog?',
     answer:
-      'NetStream connects to the official TMDB API v3 (https://api.themoviedb.org/3) using Authorization: Bearer authentication to load real-time trending titles (/trending/all/day), popular movies (/movie/popular), top rated films (/movie/top_rated), popular TV series (/tv/popular), genre discovery rows, and live multi-search (/search/multi).',
+      'Every movie and TV series shown on NetStream is fetched live at runtime from the official TMDB API v3 (https://api.themoviedb.org/3) across /trending/all/day, /movie/popular, /movie/top_rated, /tv/popular, /discover/movie, and /search/multi.',
   },
   {
-    question: 'What streaming options are inside the Player Modal?',
+    question: 'What streaming options are available inside the Player Modal?',
     answer:
-      'Every movie and TV show includes an Official YouTube Trailer tab (from TMDB append_to_response=videos) alongside clean embed switcher options for Server 1 (VidSrc via TMDB ID) and Server 2 (2Embed via IMDB ID from external_ids), with dynamic season and episode selectors for TV series.',
+      'When you open a movie or TV series, NetStream calls /movie/{id}?append_to_response=external_ids,videos,similar or /tv/{id}?append_to_response=external_ids,videos,similar to load the official YouTube trailer alongside Server 1 (VidSrc via TMDB ID) and Server 2 (2Embed via IMDB ID).',
   },
   {
     question: 'How does the "Who’s Watching?" multi-profile system work?',
     answer:
       'After signing in with Firebase Email & Password, you can create and switch between up to 4 viewer profiles (including a Kids-friendly toggle). Each profile maintains its own Continue Watching row, My List watchlist, and liked titles.',
-  },
-  {
-    question: 'How do I configure my own TMDB Read Access Token?',
-    answer:
-      'Set VITE_TMDB_ACCESS_TOKEN in your environment variables. NetStream automatically passes Authorization: Bearer ${import.meta.env.VITE_TMDB_ACCESS_TOKEN} on all TMDB v3 requests and includes a built-in TMDB v3 fallback catalog so the interface compiles and works immediately out of the box.',
   },
 ];
 
@@ -104,23 +98,18 @@ export default function App() {
   const [showProfileGate, setShowProfileGate] = useState<boolean>(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState<boolean>(false);
 
-  // 4. TMDB API v3 Catalog Sections & Multi-Search State
-  const [sections, setSections] = useState<TmdbCatalogSections>(() => ({
-    trendingAllDay: FALLBACK_TMDB_ITEMS.slice(0, 10),
-    popularMovies: FALLBACK_TMDB_ITEMS.filter((i) => i.mediaType === 'movie'),
-    topRatedMovies: FALLBACK_TMDB_ITEMS.filter((i) => i.mediaType === 'movie')
-      .slice()
-      .sort((a, b) => b.voteAverage - a.voteAverage),
-    popularTv: FALLBACK_TMDB_ITEMS.filter((i) => i.mediaType === 'tv'),
-    actionSciFiMovies: FALLBACK_TMDB_ITEMS.filter(
-      (i) => i.genreIds.includes(28) || i.genreIds.includes(878)
-    ),
-    horrorMysteryMovies: FALLBACK_TMDB_ITEMS.filter(
-      (i) => i.genreIds.includes(27) || i.genreIds.includes(9648)
-    ),
-    allItems: FALLBACK_TMDB_ITEMS,
-    isLiveTmdbConnected: false,
-  }));
+  // 4. Live TMDB API v3 Catalog State (Zero hardcoded movies)
+  const [sections, setSections] = useState<TmdbCatalogSections>({
+    trendingAllDay: [],
+    popularMovies: [],
+    topRatedMovies: [],
+    popularTv: [],
+    actionSciFiMovies: [],
+    horrorMysteryMovies: [],
+    allItems: [],
+  });
+  const [catalogLoading, setCatalogLoading] = useState<boolean>(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
 
   const [activeNav, setActiveNav] = useState<NavTab>('home');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -129,8 +118,10 @@ export default function App() {
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
 
-  // 5. Per-Profile Watchlist, Liked Titles & Continue Watching
-  const [watchlistByProfile, setWatchlistByProfile] = useState<Record<string, string[]>>({});
+  // 5. Per-Profile Watchlist, Liked Titles & Continue Watching (storing full live TMDB item objects)
+  const [watchlistByProfile, setWatchlistByProfile] = useState<
+    Record<string, TmdbMediaItem[]>
+  >({});
   const [likesByProfile, setLikesByProfile] = useState<Record<string, string[]>>({});
   const [continueByProfile, setContinueByProfile] = useState<
     Record<string, ContinueWatchingEntry[]>
@@ -163,7 +154,7 @@ export default function App() {
       return;
     }
 
-    const storagePrefix = `netstream_tmdb_user_${user.uid}`;
+    const storagePrefix = `netstream_live_tmdb_${user.uid}`;
     try {
       const rawProfiles = localStorage.getItem(`${storagePrefix}_profiles`);
       const loadedProfiles: ViewerProfile[] = rawProfiles
@@ -181,40 +172,13 @@ export default function App() {
       }
 
       const rawWatchlist = localStorage.getItem(`${storagePrefix}_watchlist`);
-      setWatchlistByProfile(
-        rawWatchlist
-          ? JSON.parse(rawWatchlist)
-          : {
-              [loadedProfiles[0]?.id || 'profile-main']: [
-                'movie-693134',
-                'tv-126308',
-                'movie-157336',
-              ],
-            }
-      );
+      setWatchlistByProfile(rawWatchlist ? JSON.parse(rawWatchlist) : {});
 
       const rawLikes = localStorage.getItem(`${storagePrefix}_likes`);
       setLikesByProfile(rawLikes ? JSON.parse(rawLikes) : {});
 
       const rawContinue = localStorage.getItem(`${storagePrefix}_continue`);
-      setContinueByProfile(
-        rawContinue
-          ? JSON.parse(rawContinue)
-          : {
-              [loadedProfiles[0]?.id || 'profile-main']: [
-                {
-                  itemId: 'movie-693134',
-                  watchedAt: Date.now() - 3600000,
-                  progressPercent: 45,
-                },
-                {
-                  itemId: 'tv-126308',
-                  watchedAt: Date.now() - 7200000,
-                  progressPercent: 62,
-                },
-              ],
-            }
-      );
+      setContinueByProfile(rawContinue ? JSON.parse(rawContinue) : {});
     } catch {
       const defaults = getDefaultProfiles(user.displayName);
       setProfiles(defaults);
@@ -222,17 +186,27 @@ export default function App() {
     }
   }, [user?.uid]);
 
-  // Fetch all 6 TMDB API v3 catalog endpoints on mount
-  useEffect(() => {
-    let mounted = true;
-    fetchAllTmdbCatalogRows().then((fetchedSections) => {
-      if (!mounted) return;
-      setSections(fetchedSections);
-    });
-    return () => {
-      mounted = false;
-    };
+  // Fetch all 6 TMDB API v3 catalog endpoints live
+  const loadLiveTmdbCatalog = useCallback(() => {
+    setCatalogLoading(true);
+    setCatalogError(null);
+    fetchAllTmdbCatalogRows()
+      .then((fetchedSections) => {
+        setSections(fetchedSections);
+      })
+      .catch((err: unknown) => {
+        setCatalogError(
+          err instanceof Error ? err.message : 'Unable to reach TMDB API v3.'
+        );
+      })
+      .finally(() => {
+        setCatalogLoading(false);
+      });
   }, []);
+
+  useEffect(() => {
+    loadLiveTmdbCatalog();
+  }, [loadLiveTmdbCatalog]);
 
   // Debounced Live Multi-Search (`/search/multi?query={query}`)
   useEffect(() => {
@@ -245,25 +219,31 @@ export default function App() {
     let mounted = true;
     setIsSearching(true);
     const timer = setTimeout(() => {
-      searchTmdbMulti(searchQuery, sections.allItems).then((results) => {
-        if (!mounted) return;
-        setSearchResults(results);
-        setIsSearching(false);
-      });
-    }, 220);
+      searchTmdbMulti(searchQuery)
+        .then((results) => {
+          if (!mounted) return;
+          setSearchResults(results);
+        })
+        .catch(() => {
+          if (mounted) setSearchResults([]);
+        })
+        .finally(() => {
+          if (mounted) setIsSearching(false);
+        });
+    }, 240);
 
     return () => {
       mounted = false;
       clearTimeout(timer);
     };
-  }, [searchQuery, sections.allItems]);
+  }, [searchQuery]);
 
   const saveProfiles = (updated: ViewerProfile[]) => {
     setProfiles(updated);
     if (!user) return;
     try {
       localStorage.setItem(
-        `netstream_tmdb_user_${user.uid}_profiles`,
+        `netstream_live_tmdb_${user.uid}_profiles`,
         JSON.stringify(updated)
       );
     } catch {
@@ -280,7 +260,7 @@ export default function App() {
     if (user) {
       try {
         sessionStorage.setItem(
-          `netstream_tmdb_user_${user.uid}_active_profile_id`,
+          `netstream_live_tmdb_${user.uid}_active_profile_id`,
           profile.id
         );
       } catch {
@@ -294,7 +274,11 @@ export default function App() {
   };
 
   const currentProfileId = activeProfile?.id || profiles[0]?.id || 'profile-main';
-  const currentWatchlistIds = watchlistByProfile[currentProfileId] || [];
+  const currentWatchlistItems = watchlistByProfile[currentProfileId] || [];
+  const currentWatchlistIds = useMemo(
+    () => currentWatchlistItems.map((i) => i.id),
+    [currentWatchlistItems]
+  );
   const currentLikedIds = likesByProfile[currentProfileId] || [];
   const currentContinueEntries = continueByProfile[currentProfileId] || [];
 
@@ -307,10 +291,10 @@ export default function App() {
     }
 
     const existing = watchlistByProfile[currentProfileId] || [];
-    const isAdded = existing.includes(item.id);
+    const isAdded = existing.some((i) => i.id === item.id);
     const updatedList = isAdded
-      ? existing.filter((id) => id !== item.id)
-      : [item.id, ...existing];
+      ? existing.filter((i) => i.id !== item.id)
+      : [item, ...existing];
 
     const updatedMap = {
       ...watchlistByProfile,
@@ -320,7 +304,7 @@ export default function App() {
 
     try {
       localStorage.setItem(
-        `netstream_tmdb_user_${user.uid}_watchlist`,
+        `netstream_live_tmdb_${user.uid}_watchlist`,
         JSON.stringify(updatedMap)
       );
     } catch {
@@ -343,7 +327,7 @@ export default function App() {
             mediaId: safeItemId,
             title: item.title.slice(0, 200),
             mediaType: item.mediaType === 'tv' ? 'series' : 'movie',
-            imdbId: item.imdbId.slice(0, 32),
+            imdbId: (item.imdbId || `tmdb_${item.tmdbId}`).slice(0, 32),
             tmdbId: String(item.tmdbId).slice(0, 32),
             addedAt: serverTimestamp(),
           });
@@ -373,7 +357,7 @@ export default function App() {
     setLikesByProfile(updatedMap);
     try {
       localStorage.setItem(
-        `netstream_tmdb_user_${user.uid}_likes`,
+        `netstream_live_tmdb_${user.uid}_likes`,
         JSON.stringify(updatedMap)
       );
     } catch {
@@ -385,14 +369,14 @@ export default function App() {
     if (!user) return;
     const pid = profileIdOverride || currentProfileId;
     const existing = continueByProfile[pid] || [];
-    const prevEntry = existing.find((e) => e.itemId === item.id);
+    const prevEntry = existing.find((e) => e.item.id === item.id);
     const nextProgress = prevEntry
       ? Math.min(95, prevEntry.progressPercent + 15)
-      : 32;
+      : 30;
 
     const updatedEntries: ContinueWatchingEntry[] = [
-      { itemId: item.id, watchedAt: Date.now(), progressPercent: nextProgress },
-      ...existing.filter((e) => e.itemId !== item.id),
+      { item, watchedAt: Date.now(), progressPercent: nextProgress },
+      ...existing.filter((e) => e.item.id !== item.id),
     ].slice(0, 12);
 
     const updatedMap = {
@@ -402,7 +386,7 @@ export default function App() {
     setContinueByProfile(updatedMap);
     try {
       localStorage.setItem(
-        `netstream_tmdb_user_${user.uid}_continue`,
+        `netstream_live_tmdb_${user.uid}_continue`,
         JSON.stringify(updatedMap)
       );
     } catch {
@@ -449,7 +433,7 @@ export default function App() {
 
   const handleSignOut = async () => {
     if (user) {
-      sessionStorage.removeItem(`netstream_tmdb_user_${user.uid}_active_profile_id`);
+      sessionStorage.removeItem(`netstream_live_tmdb_${user.uid}_active_profile_id`);
     }
     await signOutAccount();
     setUser(null);
@@ -458,56 +442,63 @@ export default function App() {
     setActiveNav('home');
   };
 
-  // Helper to filter items for Kids profile if active
-  const filterByKids = (list: TmdbMediaItem[]) =>
-    activeProfile?.isKids ? list.filter((i) => i.isKidsFriendly) : list;
+  // Filter items for Kids profile if active
+  const filterByKids = useCallback(
+    (list: TmdbMediaItem[]) =>
+      activeProfile?.isKids ? list.filter((i) => i.isKidsFriendly) : list,
+    [activeProfile?.isKids]
+  );
 
   const top10Trending = useMemo(
     () => filterByKids(sections.trendingAllDay).slice(0, 10),
-    [sections.trendingAllDay, activeProfile?.isKids]
+    [sections.trendingAllDay, filterByKids]
   );
   const popularMoviesRow = useMemo(
     () => filterByKids(sections.popularMovies),
-    [sections.popularMovies, activeProfile?.isKids]
+    [sections.popularMovies, filterByKids]
   );
   const topRatedMoviesRow = useMemo(
     () => filterByKids(sections.topRatedMovies),
-    [sections.topRatedMovies, activeProfile?.isKids]
+    [sections.topRatedMovies, filterByKids]
   );
   const popularTvRow = useMemo(
     () => filterByKids(sections.popularTv),
-    [sections.popularTv, activeProfile?.isKids]
+    [sections.popularTv, filterByKids]
   );
   const actionSciFiRow = useMemo(
     () => filterByKids(sections.actionSciFiMovies),
-    [sections.actionSciFiMovies, activeProfile?.isKids]
+    [sections.actionSciFiMovies, filterByKids]
   );
   const horrorMysteryRow = useMemo(
     () => filterByKids(sections.horrorMysteryMovies),
-    [sections.horrorMysteryMovies, activeProfile?.isKids]
+    [sections.horrorMysteryMovies, filterByKids]
   );
   const profileAllItems = useMemo(
     () => filterByKids(sections.allItems),
-    [sections.allItems, activeProfile?.isKids]
+    [sections.allItems, filterByKids]
   );
 
-  const spotlightItem = useMemo(
-    () => top10Trending[0] || profileAllItems[0] || FALLBACK_TMDB_ITEMS[0],
+  const spotlightItem: TmdbMediaItem | null = useMemo(
+    () => top10Trending[0] || profileAllItems[0] || null,
     [top10Trending, profileAllItems]
   );
 
-  const continueWatchingItems = useMemo(() => {
-    return currentContinueEntries
-      .map((entry) => {
-        const found = profileAllItems.find((i) => i.id === entry.itemId);
-        return found ? { item: found, progressPercent: entry.progressPercent } : null;
-      })
-      .filter((x): x is { item: TmdbMediaItem; progressPercent: number } => x !== null);
-  }, [currentContinueEntries, profileAllItems]);
+  const continueWatchingItems = useMemo(
+    () => filterByKids(currentContinueEntries.map((e) => e.item)),
+    [currentContinueEntries, filterByKids]
+  );
+
+  const continueProgressMap = useMemo(
+    () =>
+      Object.fromEntries(
+        currentContinueEntries.map((e) => [e.item.id, e.progressPercent])
+      ),
+    [currentContinueEntries]
+  );
 
   const myListItems = useMemo(
-    () => profileAllItems.filter((i) => currentWatchlistIds.includes(i.id)),
-    [profileAllItems, currentWatchlistIds]
+    () => filterByKids(currentWatchlistItems),
+    [currentWatchlistItems, filterByKids]
   );
 
   const allGenres = useMemo(() => {
@@ -517,13 +508,17 @@ export default function App() {
   }, [profileAllItems]);
 
   const displayedGridItems = useMemo(() => {
-    const baseList = searchQuery.trim() ? searchResults : profileAllItems;
+    if (activeNav === 'mylist' && !searchQuery.trim()) {
+      return myListItems.filter(
+        (item) => selectedGenre === 'All' || item.genres.includes(selectedGenre)
+      );
+    }
+    const baseList = searchQuery.trim() ? filterByKids(searchResults) : profileAllItems;
     return baseList.filter((item) => {
       if (activeNav === 'movies' && item.mediaType !== 'movie') return false;
       if (activeNav === 'tv' && item.mediaType !== 'tv') return false;
       if (activeNav === 'top10' && !top10Trending.some((t) => t.id === item.id))
         return false;
-      if (activeNav === 'mylist' && !currentWatchlistIds.includes(item.id)) return false;
       if (selectedGenre !== 'All' && !item.genres.includes(selectedGenre)) return false;
       return true;
     });
@@ -531,10 +526,11 @@ export default function App() {
     searchQuery,
     searchResults,
     profileAllItems,
+    myListItems,
     activeNav,
     top10Trending,
-    currentWatchlistIds,
     selectedGenre,
+    filterByKids,
   ]);
 
   // Show Intro Splash Animation on launch
@@ -722,23 +718,42 @@ export default function App() {
         </div>
       </header>
 
+      {/* Catalog Error Banner if offline */}
+      {catalogError && (
+        <div className="px-6 lg:px-12 py-3 bg-[#E50914]/15 border-b border-[#E50914]/40 flex items-center justify-between gap-4 text-xs text-red-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-[#E50914] shrink-0" />
+            <span>TMDB API v3 Notice: {catalogError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadLiveTmdbCatalog}
+            className="px-3 py-1 rounded bg-[#E50914] text-white font-semibold cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Retry TMDB Sync
+          </button>
+        </div>
+      )}
+
       {/* LANDING PREVIEW (Before Authentication) */}
       {!user ? (
         <main className="flex-1">
-          {/* Cinematic Hero Showcase */}
-          <section className="relative min-h-[560px] lg:min-h-[640px] flex items-center overflow-hidden border-b border-neutral-900">
-            <img
-              src={HERO_BACKDROP_IMAGE}
-              alt="NetStream TMDB v3 Backdrop"
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover object-center scale-105"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#141414] via-black/70 to-black/60" />
+          {/* Cinematic Hero Showcase using Live TMDB Spotlight Backdrop */}
+          <section className="relative min-h-[560px] lg:min-h-[640px] flex items-center overflow-hidden border-b border-neutral-900 bg-[#0d0d0d]">
+            {spotlightItem?.backdropUrl && (
+              <img
+                src={spotlightItem.backdropUrl}
+                alt={spotlightItem.title}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover object-center scale-105"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#141414] via-black/75 to-black/60" />
             <div className="absolute inset-0 bg-gradient-to-r from-[#141414] via-[#141414]/80 to-transparent" />
 
             <div className="relative z-10 max-w-5xl mx-auto px-6 lg:px-12 py-20 w-full">
               <p className="text-xs font-semibold tracking-widest uppercase text-[#E50914] mb-3">
-                NETSTREAM · OFFICIAL TMDB API V3 STREAMING EXPERIENCE
+                NETSTREAM · LIVE TMDB API V3 STREAMING EXPERIENCE
               </p>
               <h1
                 className="font-display text-5xl sm:text-6xl lg:text-7xl text-white tracking-wide max-w-3xl leading-[1.02]"
@@ -747,9 +762,8 @@ export default function App() {
                 Unlimited Movies, Prestige TV Series &amp; Official Trailers.
               </h1>
               <p className="mt-4 text-base sm:text-lg text-neutral-300 max-w-2xl leading-relaxed">
-                Powered by TMDB API v3 Bearer authentication with high-resolution posters, official
-                YouTube trailers, and instant server switching between VidSrc (TMDB ID) and 2Embed
-                (IMDB ID).
+                Stream real-time trending movies and TV shows fetched directly from TMDB API v3
+                with official YouTube trailers, Server 1 (VidSrc), and Server 2 (2Embed).
               </p>
 
               {/* Email/Password Get Started Form */}
@@ -785,7 +799,7 @@ export default function App() {
               </form>
 
               <div className="mt-6 flex flex-wrap items-center gap-4 text-xs text-neutral-400">
-                <span>TMDB API v3 (Authorization: Bearer)</span>
+                <span>100% Live TMDB API v3 Catalog</span>
                 <span aria-hidden="true">·</span>
                 <span>Official YouTube Trailers + VidSrc &amp; 2Embed</span>
                 <span aria-hidden="true">·</span>
@@ -794,16 +808,16 @@ export default function App() {
             </div>
           </section>
 
-          {/* Top 10 Today Preview Row (/trending/all/day) */}
+          {/* Top 10 Today Preview Row (Live /trending/all/day) */}
           <section className="max-w-[1440px] mx-auto px-6 lg:px-12 py-12 space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div>
                 <h2 className="font-display text-3xl tracking-wide text-white">
-                  Top 10 Trending on NetStream Today (/trending/all/day)
+                  Top 10 Trending on NetStream Today (Live TMDB /trending/all/day)
                 </h2>
                 <p className="text-sm text-neutral-400 mt-1">
-                  Select any trending movie or TV series below to sign in with Firebase Email &amp;
-                  Password and launch the player.
+                  Select any live trending movie or TV series below to sign in with Firebase Email
+                  &amp; Password and launch the player.
                 </p>
               </div>
               <button
@@ -820,52 +834,63 @@ export default function App() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-5">
-              {top10Trending.map((item, idx) => (
-                <div
-                  key={item.id}
-                  onClick={() => handleLaunchPlayer(item)}
-                  className="group relative rounded-md overflow-hidden bg-[#181818] border border-neutral-800 hover:border-[#E50914] transition-transform duration-200 hover:-translate-y-1 cursor-pointer flex flex-col"
-                >
-                  <div className="relative aspect-[3/4] w-full overflow-hidden bg-neutral-900">
-                    <ResilientPoster
-                      src={item.posterUrl}
-                      alt={item.title}
-                      title={item.title}
-                      subtitle={`TMDB ${item.tmdbId}`}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/25 to-transparent" />
+            {catalogLoading ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-5">
+                {Array.from({ length: 10 }, (_, idx) => (
+                  <div
+                    key={idx}
+                    className="aspect-[3/4] rounded-md bg-neutral-900 border border-neutral-800 animate-pulse"
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-5">
+                {top10Trending.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    onClick={() => handleLaunchPlayer(item)}
+                    className="group relative rounded-md overflow-hidden bg-[#181818] border border-neutral-800 hover:border-[#E50914] transition-transform duration-200 hover:-translate-y-1 cursor-pointer flex flex-col"
+                  >
+                    <div className="relative aspect-[3/4] w-full overflow-hidden bg-neutral-900">
+                      <ResilientPoster
+                        src={item.posterUrl}
+                        alt={item.title}
+                        title={item.title}
+                        subtitle={`TMDB ${item.tmdbId}`}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/25 to-transparent" />
 
-                    {/* Large Netflix Top 10 Rank Badge */}
-                    <div
-                      className="absolute top-2 left-2.5 font-display text-5xl leading-none text-white drop-shadow-[0_4px_12px_rgba(0,0,0,0.95)] select-none"
-                      style={{ WebkitTextStroke: '1.5px #E50914' }}
-                    >
-                      {idx + 1}
-                    </div>
-
-                    <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                      <div className="px-3.5 py-2 rounded bg-[#E50914] text-white text-xs font-semibold flex items-center gap-1.5 shadow-xl">
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Sign In to Watch</span>
+                      {/* Large Netflix Top 10 Rank Badge */}
+                      <div
+                        className="absolute top-2 left-2.5 font-display text-5xl leading-none text-white drop-shadow-[0_4px_12px_rgba(0,0,0,0.95)] select-none"
+                        style={{ WebkitTextStroke: '1.5px #E50914' }}
+                      >
+                        {idx + 1}
                       </div>
-                    </div>
 
-                    <div className="absolute bottom-2.5 left-3 right-3">
-                      <h3 className="text-sm font-semibold text-white truncate">{item.title}</h3>
-                      <div className="flex items-center gap-1.5 text-[11px] text-neutral-300 mt-0.5 font-mono-code">
-                        <span>{item.releaseYear}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{item.mediaType.toUpperCase()}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-emerald-400">{item.matchScore}%</span>
+                      <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                        <div className="px-3.5 py-2 rounded bg-[#E50914] text-white text-xs font-semibold flex items-center gap-1.5 shadow-xl">
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>Sign In to Watch</span>
+                        </div>
+                      </div>
+
+                      <div className="absolute bottom-2.5 left-3 right-3">
+                        <h3 className="text-sm font-semibold text-white truncate">{item.title}</h3>
+                        <div className="flex items-center gap-1.5 text-[11px] text-neutral-300 mt-0.5 font-mono-code">
+                          <span>{item.releaseYear}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.mediaType.toUpperCase()}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-emerald-400">{item.matchScore}%</span>
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* Interactive FAQ Accordion Section */}
@@ -907,95 +932,97 @@ export default function App() {
       ) : (
         /* AUTHENTICATED FULL NETFLIX HOME UI */
         <main className="flex-1">
-          {/* Full-Bleed Hero Spotlight (/trending/all/day) */}
-          <section className="relative min-h-[480px] lg:min-h-[560px] flex items-end overflow-hidden border-b border-neutral-900">
-            <img
-              src={spotlightItem.backdropUrl || HERO_BACKDROP_IMAGE}
-              alt={spotlightItem.title}
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover object-center"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#141414] via-[#141414]/60 to-transparent" />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#141414] via-[#141414]/80 to-transparent" />
+          {/* Full-Bleed Hero Spotlight (Live /trending/all/day) */}
+          {spotlightItem && (
+            <section className="relative min-h-[480px] lg:min-h-[560px] flex items-end overflow-hidden border-b border-neutral-900 bg-[#0d0d0d]">
+              {spotlightItem.backdropUrl && (
+                <img
+                  src={spotlightItem.backdropUrl}
+                  alt={spotlightItem.title}
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover object-center"
+                />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-[#141414] via-[#141414]/60 to-transparent" />
+              <div className="absolute inset-0 bg-gradient-to-r from-[#141414] via-[#141414]/80 to-transparent" />
 
-            <div className="relative z-10 max-w-[1440px] mx-auto px-6 lg:px-12 pb-12 pt-24 w-full">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-300 font-mono-code mb-2">
-                <span className="text-[#E50914] font-semibold">NETSTREAM SPOTLIGHT</span>
-                <span aria-hidden="true">·</span>
-                <span className="text-emerald-400 font-semibold">
-                  {spotlightItem.matchScore}% Match
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{spotlightItem.releaseYear}</span>
-                <span aria-hidden="true">·</span>
-                <span>{spotlightItem.maturityRating}</span>
-                <span aria-hidden="true">·</span>
-                <span>{spotlightItem.runtimeDisplay}</span>
-                <span aria-hidden="true">·</span>
-                <span>TMDB {spotlightItem.tmdbId}</span>
-                <span aria-hidden="true">·</span>
-                <span>IMDB {spotlightItem.imdbId}</span>
+              <div className="relative z-10 max-w-[1440px] mx-auto px-6 lg:px-12 pb-12 pt-24 w-full">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-300 font-mono-code mb-2">
+                  <span className="text-[#E50914] font-semibold">NETSTREAM LIVE SPOTLIGHT</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-emerald-400 font-semibold">
+                    {spotlightItem.matchScore}% Match
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{spotlightItem.releaseYear}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{spotlightItem.maturityRating}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>★ {spotlightItem.voteAverage.toFixed(1)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>TMDB {spotlightItem.tmdbId}</span>
+                </div>
+
+                <h1
+                  className="font-display text-5xl sm:text-6xl lg:text-7xl text-white tracking-wide max-w-3xl leading-none"
+                  style={{ textWrap: 'balance' }}
+                >
+                  {spotlightItem.title}
+                </h1>
+
+                <p className="mt-3 text-sm sm:text-base text-neutral-200 max-w-2xl leading-relaxed line-clamp-3">
+                  {spotlightItem.overview}
+                </p>
+
+                <div className="mt-6 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleLaunchPlayer(spotlightItem, 'vidsrc')}
+                    className="px-6 py-3 rounded bg-white hover:bg-neutral-200 text-black text-sm font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Play Stream</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleLaunchPlayer(spotlightItem, 'trailer')}
+                    className="px-5 py-3 rounded bg-[#E50914] hover:bg-[#f6121d] text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Youtube className="w-4 h-4" />
+                    <span>Official Trailer</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenMoreInfo(spotlightItem)}
+                    className="px-5 py-3 rounded bg-neutral-800/90 hover:bg-neutral-700 text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Info className="w-4 h-4" />
+                    <span>More Info</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleToggleWatchlist(spotlightItem)}
+                    className="px-4 py-3 rounded bg-neutral-900/90 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 text-sm font-medium flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {currentWatchlistIds.includes(spotlightItem.id) ? (
+                      <>
+                        <Check className="w-4 h-4 text-[#E50914]" />
+                        <span>In My List</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-4 h-4" />
+                        <span>+ My List</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-
-              <h1
-                className="font-display text-5xl sm:text-6xl lg:text-7xl text-white tracking-wide max-w-3xl leading-none"
-                style={{ textWrap: 'balance' }}
-              >
-                {spotlightItem.title}
-              </h1>
-
-              <p className="mt-3 text-sm sm:text-base text-neutral-200 max-w-2xl leading-relaxed">
-                {spotlightItem.overview}
-              </p>
-
-              <div className="mt-6 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => handleLaunchPlayer(spotlightItem, 'vidsrc')}
-                  className="px-6 py-3 rounded bg-white hover:bg-neutral-200 text-black text-sm font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Play Stream</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleLaunchPlayer(spotlightItem, 'trailer')}
-                  className="px-5 py-3 rounded bg-[#E50914] hover:bg-[#f6121d] text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Youtube className="w-4 h-4" />
-                  <span>Official Trailer</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleOpenMoreInfo(spotlightItem)}
-                  className="px-5 py-3 rounded bg-neutral-800/90 hover:bg-neutral-700 text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Info className="w-4 h-4" />
-                  <span>More Info</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleToggleWatchlist(spotlightItem)}
-                  className="px-4 py-3 rounded bg-neutral-900/90 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 text-sm font-medium flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {currentWatchlistIds.includes(spotlightItem.id) ? (
-                    <>
-                      <Check className="w-4 h-4 text-[#E50914]" />
-                      <span>In My List</span>
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="w-4 h-4" />
-                      <span>+ My List</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </section>
+            </section>
+          )}
 
           {/* Live Multi-Search (/search/multi?query={query}) & Genre Filters */}
           <section className="max-w-[1440px] mx-auto px-6 lg:px-12 pt-7 pb-3">
@@ -1030,7 +1057,7 @@ export default function App() {
 
               <div className="text-xs text-neutral-400 font-mono-code shrink-0">
                 <span>
-                  TMDB API v3 ({sections.isLiveTmdbConnected ? 'Live Bearer Token' : 'Curated HD Catalog'})
+                  {profileAllItems.length} Live TMDB Titles Loaded
                 </span>
               </div>
             </div>
@@ -1106,18 +1133,32 @@ export default function App() {
                 </div>
               )}
             </section>
+          ) : catalogLoading ? (
+            <div className="max-w-[1440px] mx-auto px-6 lg:px-12 py-8 space-y-8">
+              {[1, 2, 3].map((rowIdx) => (
+                <div key={rowIdx} className="space-y-3">
+                  <div className="h-7 w-64 rounded bg-neutral-900 animate-pulse" />
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
+                    {Array.from({ length: 5 }, (_, i) => (
+                      <div
+                        key={i}
+                        className="aspect-[3/4] rounded-md bg-neutral-900 border border-neutral-800 animate-pulse"
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : (
-            /* ALL REQUESTED TMDB API V3 HORIZONTAL NETFLIX ROWS */
+            /* ALL REQUESTED LIVE TMDB API V3 HORIZONTAL NETFLIX ROWS */
             <div className="max-w-[1440px] mx-auto px-6 lg:px-12 py-6 space-y-10">
               {/* Continue Watching for {ProfileName} */}
               {continueWatchingItems.length > 0 && (
                 <NetflixHorizontalRow
                   title={`Continue Watching for ${activeProfile?.name || 'You'}`}
                   subtitle="Persisted automatically per viewer profile"
-                  items={continueWatchingItems.map((c) => c.item)}
-                  progressByItemId={Object.fromEntries(
-                    continueWatchingItems.map((c) => [c.item.id, c.progressPercent])
-                  )}
+                  items={continueWatchingItems}
+                  progressByItemId={continueProgressMap}
                   watchlistIds={currentWatchlistIds}
                   likedIds={currentLikedIds}
                   onPlay={(item) => handleLaunchPlayer(item, 'vidsrc')}
@@ -1130,7 +1171,7 @@ export default function App() {
               {/* 1. Hero Spotlight & Top 10 Today: /trending/all/day */}
               <NetflixHorizontalRow
                 title="Top 10 on NetStream Today"
-                subtitle="TMDB v3 /trending/all/day"
+                subtitle="Live TMDB v3 /trending/all/day"
                 items={top10Trending}
                 showTop10Rank
                 watchlistIds={currentWatchlistIds}
@@ -1144,7 +1185,7 @@ export default function App() {
               {/* 2. Popular Movies: /movie/popular */}
               <NetflixHorizontalRow
                 title="Popular Movies"
-                subtitle="TMDB v3 /movie/popular"
+                subtitle="Live TMDB v3 /movie/popular"
                 items={popularMoviesRow}
                 watchlistIds={currentWatchlistIds}
                 likedIds={currentLikedIds}
@@ -1157,7 +1198,7 @@ export default function App() {
               {/* 3. Popular TV Series: /tv/popular */}
               <NetflixHorizontalRow
                 title="Popular TV Series"
-                subtitle="TMDB v3 /tv/popular · Includes Season & Episode Selector"
+                subtitle="Live TMDB v3 /tv/popular · Includes Season & Episode Selector"
                 items={popularTvRow}
                 watchlistIds={currentWatchlistIds}
                 likedIds={currentLikedIds}
@@ -1170,7 +1211,7 @@ export default function App() {
               {/* 4. Top Rated Movies: /movie/top_rated */}
               <NetflixHorizontalRow
                 title="Top Rated Movies"
-                subtitle="TMDB v3 /movie/top_rated"
+                subtitle="Live TMDB v3 /movie/top_rated"
                 items={topRatedMoviesRow}
                 watchlistIds={currentWatchlistIds}
                 likedIds={currentLikedIds}
@@ -1184,7 +1225,7 @@ export default function App() {
               {actionSciFiRow.length > 0 && (
                 <NetflixHorizontalRow
                   title="Action & Sci-Fi Blockbusters"
-                  subtitle="TMDB v3 /discover/movie?with_genres=28,878"
+                  subtitle="Live TMDB v3 /discover/movie?with_genres=28,878"
                   items={actionSciFiRow}
                   watchlistIds={currentWatchlistIds}
                   likedIds={currentLikedIds}
@@ -1199,7 +1240,7 @@ export default function App() {
               {horrorMysteryRow.length > 0 && (
                 <NetflixHorizontalRow
                   title="Horror & Mystery"
-                  subtitle="TMDB v3 /discover/movie?with_genres=27,9648"
+                  subtitle="Live TMDB v3 /discover/movie?with_genres=27,9648"
                   items={horrorMysteryRow}
                   watchlistIds={currentWatchlistIds}
                   likedIds={currentLikedIds}
@@ -1237,7 +1278,7 @@ export default function App() {
               NETSTREAM
             </span>
             <span>
-              Powered by Firebase Auth &amp; TMDB API v3 (<code className="font-mono-code">Authorization: Bearer</code>)
+              Powered by Firebase Auth &amp; Live TMDB API v3
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-4 text-neutral-400">
@@ -1462,7 +1503,7 @@ const NetflixMediaCard: React.FC<NetflixMediaCardProps> = ({
             <span aria-hidden="true">·</span>
             <span>{item.releaseYear}</span>
             <span aria-hidden="true">·</span>
-            <span>{item.runtimeDisplay}</span>
+            <span>★ {item.voteAverage.toFixed(1)}</span>
           </div>
           <p className="text-[11px] text-neutral-400 truncate mt-0.5">
             {item.genres.slice(0, 3).join(' · ')}

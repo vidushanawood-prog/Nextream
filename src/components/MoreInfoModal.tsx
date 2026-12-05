@@ -13,6 +13,7 @@ import {
 import {
   fetchTmdbItemFullDetails,
   fetchTmdbTvSeasonEpisodes,
+  getTmdbPosterUrl,
   type TmdbMediaItem,
   type TmdbEpisode,
 } from '../data/catalog';
@@ -50,8 +51,9 @@ export const MoreInfoModal: React.FC<MoreInfoModalProps> = ({
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
   const [episodes, setEpisodes] = useState<TmdbEpisode[]>([]);
   const [loadingDetails, setLoadingDetails] = useState<boolean>(false);
+  const [loadingEpisodes, setLoadingEpisodes] = useState<boolean>(false);
 
-  // Fetch `/movie/{id}?append_to_response=external_ids,videos,similar` or `/tv/{id}?append_to_response=external_ids,videos,similar`
+  // Fetch live TMDB `/movie/{id}?append_to_response=external_ids,videos,similar` or `/tv/{id}?append_to_response=external_ids,videos,similar`
   useEffect(() => {
     if (!item) {
       setDetailedItem(null);
@@ -62,36 +64,47 @@ export const MoreInfoModal: React.FC<MoreInfoModalProps> = ({
     setSelectedSeason(1);
     setLoadingDetails(true);
 
-    fetchTmdbItemFullDetails(item).then((enriched) => {
-      if (!mounted) return;
-      setDetailedItem(enriched);
-      setLoadingDetails(false);
-    });
+    fetchTmdbItemFullDetails(item)
+      .then((enriched) => {
+        if (!mounted) return;
+        setDetailedItem(enriched);
+      })
+      .catch(() => {
+        // Keep initial item metadata if detail call errors
+      })
+      .finally(() => {
+        if (mounted) setLoadingDetails(false);
+      });
 
     return () => {
       mounted = false;
     };
   }, [item]);
 
-  // Fetch `/tv/{id}/season/{seasonNumber}` when inspecting a TV series
+  // Fetch live `/tv/{id}/season/{seasonNumber}` when inspecting a TV series
   useEffect(() => {
     if (!detailedItem || detailedItem.mediaType !== 'tv') {
       setEpisodes([]);
       return;
     }
     let mounted = true;
-    fetchTmdbTvSeasonEpisodes(
-      detailedItem.tmdbId,
-      selectedSeason,
-      detailedItem.seasons
-    ).then((eps) => {
-      if (!mounted) return;
-      setEpisodes(eps);
-    });
+    setLoadingEpisodes(true);
+    fetchTmdbTvSeasonEpisodes(detailedItem.tmdbId, selectedSeason)
+      .then((eps) => {
+        if (!mounted) return;
+        setEpisodes(eps);
+      })
+      .catch(() => {
+        if (mounted) setEpisodes([]);
+      })
+      .finally(() => {
+        if (mounted) setLoadingEpisodes(false);
+      });
+
     return () => {
       mounted = false;
     };
-  }, [detailedItem, selectedSeason]);
+  }, [detailedItem?.tmdbId, detailedItem?.mediaType, selectedSeason]);
 
   if (!detailedItem) return null;
 
@@ -122,10 +135,11 @@ export const MoreInfoModal: React.FC<MoreInfoModalProps> = ({
       >
         {/* Hero Backdrop Header */}
         <div className="relative h-72 sm:h-96 w-full overflow-hidden bg-neutral-900">
-          <img
+          <ResilientPoster
             src={detailedItem.backdropUrl || detailedItem.posterUrl}
             alt={detailedItem.title}
-            referrerPolicy="no-referrer"
+            title={detailedItem.title}
+            subtitle={`TMDB ${detailedItem.tmdbId}`}
             className="w-full h-full object-cover object-center"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#181818] via-[#181818]/50 to-transparent" />
@@ -142,7 +156,7 @@ export const MoreInfoModal: React.FC<MoreInfoModalProps> = ({
 
           <div className="absolute bottom-6 left-6 right-6">
             <p className="text-xs font-semibold tracking-widest uppercase text-[#E50914] mb-1">
-              TMDB API V3 OFFICIAL METADATA ·{' '}
+              TMDB API V3 LIVE ·{' '}
               {detailedItem.mediaType === 'tv' ? 'TV SERIES' : 'FEATURE FILM'}
             </p>
             <h2 className="font-display text-4xl sm:text-5xl text-white tracking-wide">
@@ -225,7 +239,7 @@ export const MoreInfoModal: React.FC<MoreInfoModalProps> = ({
             </div>
 
             <p className="text-sm sm:text-base text-neutral-200 leading-relaxed">
-              {detailedItem.overview}
+              {detailedItem.overview || 'Overview loaded from TMDB API v3.'}
             </p>
           </div>
 
@@ -242,21 +256,32 @@ export const MoreInfoModal: React.FC<MoreInfoModalProps> = ({
             </p>
             <p>
               <span className="text-neutral-500">IMDB ID (external_ids): </span>
-              <span className="text-emerald-400 font-mono-code">{detailedItem.imdbId}</span>
+              <span className="text-emerald-400 font-mono-code">
+                {loadingDetails
+                  ? 'Loading...'
+                  : detailedItem.imdbId || `tmdb:${detailedItem.tmdbId}`}
+              </span>
             </p>
             <p>
               <span className="text-neutral-500">Genres: </span>
-              <span className="text-neutral-200">{detailedItem.genres.join(' · ')}</span>
+              <span className="text-neutral-200">
+                {detailedItem.genres.length > 0
+                  ? detailedItem.genres.join(' · ')
+                  : 'TMDB Catalog'}
+              </span>
             </p>
-            {loadingDetails && (
-              <p className="text-[11px] text-neutral-500 font-mono-code">
-                Syncing append_to_response=external_ids,videos,similar...
+            {detailedItem.youtubeTrailerKey && (
+              <p>
+                <span className="text-neutral-500">YouTube Trailer Key: </span>
+                <span className="text-neutral-200 font-mono-code">
+                  {detailedItem.youtubeTrailerKey}
+                </span>
               </p>
             )}
           </div>
         </div>
 
-        {/* TV Series Season & Episode List (fetched via /tv/{id}/season/{seasonNumber}) */}
+        {/* TV Series Season & Episode List (fetched live via /tv/{id}/season/{seasonNumber}) */}
         {detailedItem.mediaType === 'tv' && (
           <div className="px-6 sm:px-8 pb-6 pt-4 border-t border-neutral-800 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -267,8 +292,8 @@ export const MoreInfoModal: React.FC<MoreInfoModalProps> = ({
                 </h3>
               </div>
 
-              <div className="flex items-center gap-1.5">
-                {Array.from({ length: Math.min(6, seasonCount) }, (_, i) => i + 1).map(
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {Array.from({ length: Math.min(10, seasonCount) }, (_, i) => i + 1).map(
                   (sNum) => (
                     <button
                       key={sNum}
@@ -287,52 +312,66 @@ export const MoreInfoModal: React.FC<MoreInfoModalProps> = ({
               </div>
             </div>
 
-            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-              {episodes.map((ep) => (
-                <div
-                  key={ep.id || ep.episode_number}
-                  onClick={() =>
-                    onPlay(
-                      detailedItem,
-                      'vidsrc',
-                      selectedSeason,
-                      ep.episode_number
-                    )
-                  }
-                  className="group p-3.5 rounded bg-[#202020] hover:bg-[#282828] border border-neutral-800 hover:border-[#E50914] flex items-center justify-between gap-4 cursor-pointer transition-colors"
-                >
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    <span className="font-display text-2xl text-neutral-500 group-hover:text-[#E50914] w-7 shrink-0">
-                      {String(ep.episode_number).padStart(2, '0')}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-white truncate">
-                        {ep.name}
-                      </p>
-                      <p className="text-xs text-neutral-400 line-clamp-2 mt-0.5">
-                        {ep.overview || 'Stream this episode via VidSrc or 2Embed.'}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3 shrink-0">
-                    {ep.runtime && (
-                      <span className="text-xs text-neutral-400 font-mono-code">
-                        {ep.runtime}m
+            {loadingEpisodes ? (
+              <div className="py-8 text-center text-xs text-neutral-400 font-mono-code">
+                Fetching /tv/{detailedItem.tmdbId}/season/{selectedSeason} from TMDB v3...
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {episodes.map((ep) => (
+                  <div
+                    key={ep.id || ep.episode_number}
+                    onClick={() =>
+                      onPlay(
+                        detailedItem,
+                        'vidsrc',
+                        selectedSeason,
+                        ep.episode_number
+                      )
+                    }
+                    className="group p-3.5 rounded bg-[#202020] hover:bg-[#282828] border border-neutral-800 hover:border-[#E50914] flex items-center justify-between gap-4 cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <span className="font-display text-2xl text-neutral-500 group-hover:text-[#E50914] w-7 shrink-0">
+                        {String(ep.episode_number).padStart(2, '0')}
                       </span>
-                    )}
-                    <div className="px-3 py-1.5 rounded bg-[#E50914] text-white text-xs font-semibold flex items-center gap-1">
-                      <Play className="w-3 h-3 fill-current" />
-                      <span>Play S{selectedSeason}:E{ep.episode_number}</span>
+                      {ep.still_path && (
+                        <img
+                          src={getTmdbPosterUrl(ep.still_path)}
+                          alt={ep.name}
+                          referrerPolicy="no-referrer"
+                          className="hidden sm:block w-24 h-14 object-cover rounded bg-neutral-900 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white truncate">
+                          {ep.name}
+                        </p>
+                        <p className="text-xs text-neutral-400 line-clamp-2 mt-0.5">
+                          {ep.overview}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      {ep.runtime && (
+                        <span className="text-xs text-neutral-400 font-mono-code">
+                          {ep.runtime}m
+                        </span>
+                      )}
+                      <div className="px-3 py-1.5 rounded bg-[#E50914] text-white text-xs font-semibold flex items-center gap-1">
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>Play S{selectedSeason}:E{ep.episode_number}</span>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
-        {/* More Like This Recommendations Grid */}
+        {/* More Like This Recommendations Grid (from TMDB append_to_response=similar) */}
         {relatedItems.length > 0 && (
           <div className="px-6 sm:px-8 pb-8 pt-4 border-t border-neutral-800">
             <h3 className="font-display text-2xl tracking-wide text-white mb-4 flex items-center gap-2">
@@ -348,7 +387,7 @@ export const MoreInfoModal: React.FC<MoreInfoModalProps> = ({
                 >
                   <div className="relative aspect-[16/10] w-full overflow-hidden bg-neutral-900">
                     <ResilientPoster
-                      src={rel.posterUrl}
+                      src={rel.backdropUrl || rel.posterUrl}
                       alt={rel.title}
                       title={rel.title}
                       subtitle={`TMDB ${rel.tmdbId}`}
