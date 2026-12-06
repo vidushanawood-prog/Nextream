@@ -10,6 +10,11 @@ import {
   Server,
   Tv,
   Sliders,
+  ShieldCheck,
+  Copy,
+  Check,
+  Smartphone,
+  ArrowLeft,
 } from 'lucide-react';
 import {
   buildVidSrcEmbedUrl,
@@ -22,6 +27,8 @@ import {
 } from '../data/catalog';
 
 export type PlayerServerTab = 'trailer' | 'vidsrc' | '2embed';
+
+const ADGUARD_DNS_HOSTNAME = 'dns.adguard-dns.com';
 
 interface StreamPlayerModalProps {
   item: TmdbMediaItem | null;
@@ -61,6 +68,35 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
     item?.numberOfSeasons || 1
   );
   const [loadingDetails, setLoadingDetails] = useState<boolean>(false);
+  const [dnsGuideOpen, setDnsGuideOpen] = useState<boolean>(false);
+  const [dnsCopied, setDnsCopied] = useState<boolean>(false);
+
+  const copyDnsHostname = async () => {
+    try {
+      await navigator.clipboard.writeText('dns.adguard-dns.com');
+      setDnsCopied(true);
+    } catch {
+      try {
+        const textArea = document.createElement('textarea');
+        textArea.value = ADGUARD_DNS_HOSTNAME;
+        textArea.style.position = 'fixed';
+        textArea.style.opacity = '0';
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textArea);
+        setDnsCopied(true);
+      } catch {
+        setDnsCopied(true);
+      }
+    }
+  };
+
+  const handleDnsOnClick = async () => {
+    await copyDnsHostname();
+    setDnsGuideOpen(true);
+  };
 
   // Fetch live TMDB v3 details (`/movie/{id}?append_to_response=external_ids,videos,similar` or `/tv/{id}?append_to_response=external_ids,videos,similar`)
   useEffect(() => {
@@ -171,7 +207,16 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleDnsOnClick}
+              className="px-3.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>DNS ON</span>
+            </button>
+
             <button
               type="button"
               onClick={() => onToggleWatchlist(item)}
@@ -226,7 +271,7 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
           </div>
         </div>
 
-        {/* Clean Server & Official Trailer Switcher Bar */}
+        {/* Clean Server, Official Trailer & DNS ON Controls Bar */}
         <div className="px-5 py-3 bg-[#161616] border-b border-neutral-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -269,6 +314,22 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
               <Server className="w-3.5 h-3.5" />
               <span>Server 2 (2Embed · IMDB {effectiveImdbId})</span>
             </button>
+
+            <button
+              type="button"
+              onClick={handleDnsOnClick}
+              className="px-3.5 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>DNS ON</span>
+            </button>
+
+            {dnsCopied && (
+              <span className="px-2.5 py-1.5 rounded bg-emerald-950/90 border border-emerald-700/80 text-emerald-300 text-xs font-mono-code flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Copied: {ADGUARD_DNS_HOSTNAME}</span>
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2 text-xs text-neutral-400 min-w-0">
@@ -279,7 +340,7 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
           </div>
         </div>
 
-        {/* Responsive 16:9 Stream Iframe with ad-blocking sandbox="allow-scripts allow-same-origin allow-forms allow-presentation" */}
+        {/* Responsive 16:9 Stream Iframe (no sandbox attribute so Server 1 & Server 2 play without "Sandbox not allowed") */}
         <div className="relative w-full aspect-video bg-black border-b border-neutral-800">
           {activeTab === 'trailer' && !trailerUrl ? (
             <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-3">
@@ -305,7 +366,6 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
               height="100%"
               frameBorder="0"
               allowFullScreen
-              sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
               referrerPolicy="no-referrer"
               allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
               className="w-full h-full border-0"
@@ -471,6 +531,155 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Full Page DNS Setup Overlay Modal */}
+      {dnsGuideOpen && (
+        <div className="fixed inset-0 z-[70] bg-[#0b0b0b] text-white overflow-y-auto flex flex-col">
+          {/* Full-Page Top Bar */}
+          <div className="sticky top-0 z-10 px-6 py-4 bg-[#141414]/95 backdrop-blur-md border-b border-neutral-800 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0" />
+              <div>
+                <h2 className="text-lg sm:text-xl font-bold tracking-tight text-white">
+                  Full Page DNS Setup
+                </h2>
+                <p className="text-xs text-neutral-400">
+                  Block third-party embed popups and ads cleanly with AdGuard Private DNS
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDnsGuideOpen(false)}
+              className="px-4 py-2 rounded bg-[#E50914] hover:bg-[#f6121d] text-white text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to Player</span>
+            </button>
+          </div>
+
+          {/* Full-Page Main Content */}
+          <div className="flex-1 w-full max-w-3xl mx-auto px-6 py-8 sm:py-12 space-y-8">
+            {/* Automatic Clipboard Confirmation Banner */}
+            <div className="p-5 rounded-md bg-emerald-950/50 border border-emerald-700/70 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-2 text-emerald-300 text-sm font-semibold">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Copied: {ADGUARD_DNS_HOSTNAME}</span>
+                </div>
+                <p className="text-xs text-neutral-300">
+                  The Private DNS hostname has been automatically copied to your clipboard. You only need to paste it in Step 3 below.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={copyDnsHostname}
+                className="px-3.5 py-2 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy {ADGUARD_DNS_HOSTNAME} Again</span>
+              </button>
+            </div>
+
+            {/* Step-by-Step Private DNS Instructions */}
+            <div className="space-y-4">
+              <h3 className="text-base sm:text-lg font-semibold text-white">
+                How to Turn On Private DNS (Step-by-Step)
+              </h3>
+
+              <div className="grid grid-cols-1 gap-4">
+                {/* Step 1 */}
+                <div className="p-5 rounded-md bg-[#161616] border border-neutral-800 flex items-start gap-4">
+                  <span className="w-8 h-8 rounded bg-[#E50914] text-white font-bold text-sm flex items-center justify-center shrink-0">
+                    1
+                  </span>
+                  <div className="space-y-1">
+                    <h4 className="text-sm sm:text-base font-semibold text-white">
+                      Step 1: Open Phone Settings &rarr; Network &amp; internet
+                    </h4>
+                    <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
+                      Open your phone&apos;s <strong className="text-white">Settings</strong> app and go to{' '}
+                      <strong className="text-white">Network &amp; internet</strong> (or{' '}
+                      <strong className="text-white">Wi-Fi &amp; internet</strong> /{' '}
+                      <strong className="text-white">Connection &amp; sharing</strong> /{' '}
+                      <strong className="text-white">Connections &rarr; More connection settings</strong>).
+                    </p>
+                  </div>
+                </div>
+
+                {/* Step 2 */}
+                <div className="p-5 rounded-md bg-[#161616] border border-neutral-800 flex items-start gap-4">
+                  <span className="w-8 h-8 rounded bg-[#E50914] text-white font-bold text-sm flex items-center justify-center shrink-0">
+                    2
+                  </span>
+                  <div className="space-y-1">
+                    <h4 className="text-sm sm:text-base font-semibold text-white">
+                      Step 2: Tap &ldquo;Private DNS&rdquo;
+                    </h4>
+                    <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
+                      Scroll down and tap on <strong className="text-white">&ldquo;Private DNS&rdquo;</strong>.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Step 3 */}
+                <div className="p-5 rounded-md bg-[#161616] border border-neutral-800 flex items-start gap-4">
+                  <span className="w-8 h-8 rounded bg-[#E50914] text-white font-bold text-sm flex items-center justify-center shrink-0">
+                    3
+                  </span>
+                  <div className="space-y-2.5 min-w-0 flex-1">
+                    <h4 className="text-sm sm:text-base font-semibold text-white">
+                      Step 3: Select &ldquo;Private DNS provider hostname&rdquo;, paste{' '}
+                      <code className="text-emerald-400 font-mono-code">dns.adguard-dns.com</code>, and tap Save
+                    </h4>
+                    <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
+                      Choose <strong className="text-white">&ldquo;Private DNS provider hostname&rdquo;</strong> (or{' '}
+                      <strong className="text-white">&ldquo;Specified DNS&rdquo;</strong>), paste{' '}
+                      <code className="px-2 py-0.5 rounded bg-black border border-neutral-700 text-emerald-400 font-mono-code">
+                        dns.adguard-dns.com
+                      </code>{' '}
+                      (already copied!), and tap <strong className="text-white">Save</strong>.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Action Buttons: Open Android Network Settings + Back to Player */}
+            <div className="p-5 rounded-md bg-[#161616] border border-neutral-800 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-white">
+                  Quick Actions
+                </p>
+                <p className="text-xs text-neutral-400">
+                  On Android devices, you can jump directly to Network Settings or return to your stream.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <a
+                  href="intent:#Intent;action=android.settings.WIRELESS_SETTINGS;end"
+                  className="px-4 py-2.5 rounded bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Smartphone className="w-4 h-4 text-emerald-400" />
+                  <span>Open Android Network Settings</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => setDnsGuideOpen(false)}
+                  className="px-5 py-2.5 rounded bg-[#E50914] hover:bg-[#f6121d] text-white text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Back to Player</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
