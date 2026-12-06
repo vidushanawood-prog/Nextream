@@ -279,7 +279,7 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
           </div>
         </div>
 
-        {/* Responsive 16:9 Stream Iframe (allowFullScreen, NO sandbox attribute) */}
+        {/* Responsive 16:9 Stream Iframe with ad-blocking sandbox="allow-scripts allow-same-origin allow-forms allow-presentation" */}
         <div className="relative w-full aspect-video bg-black border-b border-neutral-800">
           {activeTab === 'trailer' && !trailerUrl ? (
             <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-3">
@@ -301,10 +301,14 @@ export const StreamPlayerModal: React.FC<StreamPlayerModalProps> = ({
               key={activeIframeUrl}
               src={activeIframeUrl}
               title={`${item.title} - ${activeTab}`}
-              className="w-full h-full border-0"
+              width="100%"
+              height="100%"
+              frameBorder="0"
               allowFullScreen
+              sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
               referrerPolicy="no-referrer"
               allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+              className="w-full h-full border-0"
             />
           )}
         </div>
